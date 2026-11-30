@@ -429,12 +429,12 @@ try {
   await listaZonas.getByRole("button", { name: /Quebrada dibujada/ }).waitFor({ state: "detached", timeout: 20_000 });
   ok("Mapa: línea dibujada → franja de protección (30 m por defecto), guardada y eliminada");
 
-  // 12c. Módulos por hato
+  // 12c. Módulos por hato: la ganadería de leche nace con los 8 módulos por defecto
   await ir("/potreros");
-  await page.getByRole("button", { name: /Crear Ordeño AM, Ordeño PM/ }).click();
   const listaMod = page.getByRole("list", { name: "Módulos" });
   await listaMod.getByText("Ordeño AM").waitFor();
-  assert.equal(await listaMod.locator("> li").count(), 6);
+  assert.equal(await listaMod.locator("> li").count(), 8);
+  assert.equal(await page.getByRole("button", { name: /Crear Ordeño AM, Ordeño PM/ }).count(), 0);
   // Módulo propio + nombre repetido rechazado
   await page.getByText("Nuevo módulo").click();
   const formMod = page.locator("form", { hasText: "Nombre del módulo" });

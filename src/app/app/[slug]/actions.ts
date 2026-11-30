@@ -8,7 +8,7 @@ import { redirect } from "next/navigation";
 import { ErrorUsuario, idValido, puede, requireOrg, verificarLimite } from "@/lib/tenant";
 import { borrarObjeto, subirObjeto, tipoContenidoSeguro } from "@/lib/storage";
 import { datos, ejecutar, jsonSeguro, v, type Resultado } from "@/lib/acciones";
-import { COLORES_MODULO, MODULOS_SUGERIDOS, TIPOS_ZONA, TIPOS_ZONA_IDS, UNIDADES_AREA, aHectareas, areaAprovechable, diasEntre, dosisPorHa, fechaCR, hoyCR, loteDeOrdeno, sumarDias } from "@/lib/dominio";
+import { COLORES_MODULO, modulosIniciales, TIPOS_ZONA, TIPOS_ZONA_IDS, UNIDADES_AREA, aHectareas, areaAprovechable, diasEntre, dosisPorHa, fechaCR, hoyCR, loteDeOrdeno, sumarDias } from "@/lib/dominio";
 import { recalcularExcluidas } from "@/lib/area-excluida";
 import { calibracionAlturaOrg, potrerosConForraje } from "@/lib/consultas";
 import { kgDesdeAltura, parametrosPasto } from "@/lib/forraje";
@@ -171,6 +171,10 @@ export async function crearFinca(slug: string, _p: Resultado, fd: FormData) {
       ubicacion: d.ubicacion,
       areaHa: d.area == null ? undefined : aHectareas(d.area, org.unidadArea).toFixed(2),
     });
+    // Ganaderías creadas antes de los módulos por defecto: se crean con la primera finca nueva.
+    // Solo si no hay ninguno, para no revivir módulos que el usuario borró a propósito.
+    const [conModulo] = await db.select({ id: schema.modulos.id }).from(schema.modulos).where(eq(schema.modulos.orgId, org.id)).limit(1);
+    if (!conModulo) await db.insert(schema.modulos).values(modulosIniciales(org.id, org.tipoProduccion)).onConflictDoNothing();
     rev(slug);
     return `Finca "${d.nombre}" creada`;
   });
@@ -650,10 +654,9 @@ export async function crearModulo(slug: string, _p: Resultado, fd: FormData) {
 export async function crearModulosSugeridos(slug: string, _p: Resultado) {
   return ejecutar(async () => {
     const { org } = await requireOrg(slug, "administrador");
-    const nombres = MODULOS_SUGERIDOS[org.tipoProduccion];
     const creados = await db
       .insert(schema.modulos)
-      .values(nombres.map((nombre, i) => ({ orgId: org.id, nombre, color: COLORES_MODULO[i % COLORES_MODULO.length].hex, orden: i })))
+      .values(modulosIniciales(org.id, org.tipoProduccion))
       .onConflictDoNothing()
       .returning({ id: schema.modulos.id });
     rev(slug);

@@ -175,9 +175,9 @@ try {
 
   const modulos = {};
   for (const [i, [clave, nombre, color]] of [
-    ["ordeno", "Ordeño", "#2f7fd0"],
-    ["secas", "Secas", "#c2410c"],
-    ["novillas", "Novillas", "#7c3aed"],
+    ["ordeno", "Ordeño AM", "#a9dd99"],
+    ["secas", "Secas", "#d9b8e8"],
+    ["novillas", "Novillas 250 kg a 350 kg", "#f2e89a"],
   ].entries()) {
     modulos[clave] = (await uno(`insert into modulos (org_id, nombre, color, orden) values ($1,$2,$3,$4) returning id`, [O, nombre, color, i])).id;
   }

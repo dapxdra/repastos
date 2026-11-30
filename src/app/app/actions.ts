@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db, schema } from "@/db";
 import { ErrorUsuario, requireUsuario, slugify } from "@/lib/tenant";
 import { datos, ejecutar, v, type Resultado } from "@/lib/acciones";
-import { PRODUCTOS_BASE } from "@/lib/dominio";
+import { PRODUCTOS_BASE, modulosIniciales } from "@/lib/dominio";
 import { MAX_GANADERIAS_PROPIAS } from "@/lib/planes";
 import { VERSION_LEGAL } from "@/lib/legal";
 import { UNIDADES_AREA } from "@/lib/dominio";
@@ -48,6 +48,8 @@ export async function crearOrganizacion(_p: Resultado, fd: FormData) {
         })
         .returning();
       await tx.insert(schema.membresias).values({ orgId: org.id, userId: user.id, email: user.email, rol: "propietario" });
+      // Módulos por hato según el tipo de ganadería (Ordeño AM, Ordeño PM, Prontas…), con sus colores.
+      await tx.insert(schema.modulos).values(modulosIniciales(org.id, d.tipoProduccion));
       // Catálogo inicial: fertilizantes de composición estándar (sin precios ni agroquímicos).
       await tx.insert(schema.productos).values(
         PRODUCTOS_BASE.map((p) => ({

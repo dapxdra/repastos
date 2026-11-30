@@ -198,7 +198,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
                 </p>
                 {esAdmin && (
                   <BotonAccion action={crearModulosSugeridos.bind(null, slug)} className="btn-secondary w-full">
-                    <Sparkles className="size-4" aria-hidden /> Crear {MODULOS_SUGERIDOS[org.tipoProduccion].join(", ")}
+                    <Sparkles className="size-4" aria-hidden /> Crear {MODULOS_SUGERIDOS[org.tipoProduccion].map((m) => m.nombre).join(", ")}
                   </BotonAccion>
                 )}
               </div>

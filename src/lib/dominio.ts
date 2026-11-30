@@ -165,12 +165,38 @@ export const COLORES_MODULO = [
   { hex: "#ffffff", label: "Blanco" },
 ] as const;
 
-/** Módulos típicos según el tipo de ganadería (se pueden crear con un clic). */
-export const MODULOS_SUGERIDOS: Record<"leche" | "carne" | "doble_proposito", string[]> = {
-  leche: ["Ordeño AM", "Ordeño PM", "Secas", "Prontas", "Reemplazos", "Novillas"],
-  carne: ["Engorde", "Desarrollo", "Cría", "Toros"],
-  doble_proposito: ["Ordeño", "Secas", "Novillas", "Terneros", "Engorde"],
+type ColorModulo = (typeof COLORES_MODULO)[number]["hex"];
+
+/** Módulos de una lechería, con los colores de la leyenda típica de QGIS. */
+const MODULOS_LECHE: { nombre: string; color: ColorModulo }[] = [
+  { nombre: "Ordeño AM", color: "#a9dd99" },
+  { nombre: "Ordeño PM", color: "#ef8a87" },
+  { nombre: "Prontas", color: "#f6c28b" },
+  { nombre: "Secas", color: "#d9b8e8" },
+  { nombre: "Novillas 250 kg a 350 kg", color: "#f2e89a" },
+  { nombre: "Novillas con toro", color: "#a7cdf0" },
+  { nombre: "Otros animales", color: "#c8c8c8" },
+  { nombre: "Instalaciones y caminos", color: "#ffffff" },
+];
+
+/** Módulos típicos (con su color) según el tipo de ganadería; se crean con un clic. */
+export const MODULOS_SUGERIDOS: Record<"leche" | "carne" | "doble_proposito", { nombre: string; color: ColorModulo }[]> = {
+  leche: MODULOS_LECHE,
+  doble_proposito: MODULOS_LECHE,
+  carne: [
+    { nombre: "Engorde", color: "#3f9a4a" },
+    { nombre: "Desarrollo", color: "#d0453f" },
+    { nombre: "Cría", color: "#4a7fc1" },
+    { nombre: "Toros", color: "#d08a2a" },
+    { nombre: "Otros animales", color: "#c8c8c8" },
+    { nombre: "Instalaciones y caminos", color: "#ffffff" },
+  ],
 };
+
+/** Filas para insertar en `modulos` con los módulos sugeridos de una ganadería. */
+export function modulosIniciales(orgId: string, tipo: keyof typeof MODULOS_SUGERIDOS) {
+  return MODULOS_SUGERIDOS[tipo].map(({ nombre, color }, orden) => ({ orgId, nombre, color, orden }));
+}
 
 /**
  * Días de descanso que permite un módulo si un hato rota por todos sus apartos:
