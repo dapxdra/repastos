@@ -18,7 +18,7 @@ export function SelectorColor({ name = "color", valor, legend = "Color en el map
               aria-label={c.label}
             />
             <span
-              className="block size-8 rounded-lg ring-offset-2 ring-offset-surface transition peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-primary"
+              className="block size-8 rounded-lg border border-black/15 ring-offset-2 ring-offset-surface transition peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-primary"
               style={{ background: c.hex }}
               aria-hidden
             />

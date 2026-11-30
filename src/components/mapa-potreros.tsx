@@ -561,7 +561,7 @@ export function MapaPotreros({
                 ))
               : [...modulos, ...(potreros.some((p) => !p.modulo) ? [{ id: "sin", nombre: "Sin módulo", color: SIN_MODULO }] : [])].map((m) => (
                   <span key={m.id} className="chip bg-surface/90 text-foreground shadow-sm backdrop-blur-sm">
-                    <span className="size-2 rounded-sm" style={{ background: m.color }} aria-hidden />
+                    <span className="size-2 rounded-sm ring-1 ring-black/15" style={{ background: m.color }} aria-hidden />
                     {m.nombre}
                   </span>
                 ))}

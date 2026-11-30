@@ -170,7 +170,7 @@ export default async function Labores({ params }: PageProps<"/app/[slug]/labores
                   {gruposPotreros.map((g) => (
                     <div key={g.etiqueta}>
                       <p className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted">
-                        {g.color && <span className="size-2 rounded-sm" style={{ background: g.color }} aria-hidden />}
+                        {g.color && <span className="size-2 rounded-sm ring-1 ring-black/15" style={{ background: g.color }} aria-hidden />}
                         {g.etiqueta}
                       </p>
                       <div className="grid grid-cols-2 gap-x-3 sm:grid-cols-3 lg:grid-cols-2">

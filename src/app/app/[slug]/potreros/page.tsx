@@ -210,7 +210,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
                     <li key={m.id} className="py-2.5">
                       <details className="group">
                         <summary className="flex cursor-pointer list-none items-center gap-3 rounded-lg [&::-webkit-details-marker]:hidden">
-                          <span className="size-4 shrink-0 rounded" style={{ background: m.color }} aria-hidden />
+                          <span className="size-4 shrink-0 rounded ring-1 ring-black/15" style={{ background: m.color }} aria-hidden />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm font-semibold">{m.nombre}</span>
                             <span className="block text-xs text-muted">

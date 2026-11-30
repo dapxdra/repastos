@@ -157,8 +157,8 @@ export function CargandoPagina() {
 export function ModuloChip({ modulo, className = "" }: { modulo: { nombre: string; color: string } | null; className?: string }) {
   if (!modulo) return <span className={`chip bg-surface-2 text-muted ${className}`}>Sin módulo</span>;
   return (
-    <span className={`chip ${className}`} style={{ background: `${modulo.color}1f`, color: modulo.color }}>
-      <span className="size-2 rounded-sm" style={{ background: modulo.color }} aria-hidden />
+    <span className={`chip ${className}`} style={{ background: `${modulo.color}26`, color: "var(--foreground)" }}>
+      <span className="size-2 rounded-sm ring-1 ring-black/15" style={{ background: modulo.color }} aria-hidden />
       {modulo.nombre}
     </span>
   );

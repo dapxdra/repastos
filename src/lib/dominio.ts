@@ -154,6 +154,15 @@ export const COLORES_MODULO = [
   { hex: "#c2577f", label: "Rosado" },
   { hex: "#8a6a4a", label: "Café" },
   { hex: "#7d858c", label: "Gris" },
+  // Tonos pastel de la leyenda típica de QGIS (Ordeño AM, Ordeño PM, Prontas, Secas, Novillas…).
+  { hex: "#a9dd99", label: "Verde claro" },
+  { hex: "#ef8a87", label: "Salmón" },
+  { hex: "#f6c28b", label: "Durazno" },
+  { hex: "#d9b8e8", label: "Lila" },
+  { hex: "#f2e89a", label: "Amarillo claro" },
+  { hex: "#a7cdf0", label: "Celeste" },
+  { hex: "#c8c8c8", label: "Gris claro" },
+  { hex: "#ffffff", label: "Blanco" },
 ] as const;
 
 /** Módulos típicos según el tipo de ganadería (se pueden crear con un clic). */
