@@ -716,6 +716,45 @@ export async function asignarModulo(slug: string, _p: Resultado, fd: FormData) {
   });
 }
 
+/**
+ * Guarda lo «pintado» en el mapa: cada potrero con su módulo (o sin módulo, null), todo en una transacción.
+ * Si un potrero viene repetido, gana el último.
+ */
+export async function asignarModulosMapa(slug: string, payload: string): Promise<Resultado> {
+  return ejecutar(async () => {
+    const { org } = await requireOrg(slug, "administrador");
+    const cambios = z
+      .array(z.object({ potreroId: z.uuid(), moduloId: z.uuid().nullable() }), { error: "Datos inválidos." })
+      .min(1, "No hay cambios para guardar.")
+      .max(5000, "Demasiados cambios a la vez.")
+      .parse(jsonSeguro(payload, 500_000));
+    const destino = new Map(cambios.map((c) => [c.potreroId, c.moduloId]));
+    const modIds = [...new Set([...destino.values()].filter((m): m is string => m != null))];
+    if (modIds.length) {
+      const validos = await db
+        .select({ id: schema.modulos.id })
+        .from(schema.modulos)
+        .where(and(eq(schema.modulos.orgId, org.id), inArray(schema.modulos.id, modIds)));
+      if (validos.length !== modIds.length) throw new ErrorUsuario("Uno de los módulos ya no existe. Recarga la página.");
+    }
+    const grupos = new Map<string | null, string[]>();
+    for (const [potreroId, moduloId] of destino) grupos.set(moduloId, [...(grupos.get(moduloId) ?? []), potreroId]);
+    let n = 0;
+    await db.transaction(async (tx) => {
+      for (const [moduloId, ids] of grupos) {
+        const r = await tx
+          .update(schema.potreros)
+          .set({ moduloId })
+          .where(and(eq(schema.potreros.orgId, org.id), inArray(schema.potreros.id, ids)))
+          .returning({ id: schema.potreros.id });
+        n += r.length;
+      }
+    });
+    rev(slug);
+    return `${n} potrero${n === 1 ? "" : "s"} actualizado${n === 1 ? "" : "s"}`;
+  });
+}
+
 export async function moverLote(slug: string, _p: Resultado, fd: FormData) {
   return ejecutar(async () => {
     const { org } = await requireOrg(slug, "operador");

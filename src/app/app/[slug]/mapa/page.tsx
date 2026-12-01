@@ -5,13 +5,13 @@ import { modulosDeOrg, potrerosConForraje, zonasDeOrg } from "@/lib/consultas";
 import { detalleEstado } from "@/lib/dominio";
 import { MapaPotreros } from "@/components/mapa-potreros";
 import { PageHeader } from "@/components/ui";
-import { actualizarZona, crearPotrero, crearZona, eliminarZona, guardarGeometria, guardarGeometriaZona, importarPotreros } from "../actions";
+import { actualizarZona, asignarModulosMapa, crearPotrero, crearZona, eliminarZona, guardarGeometria, guardarGeometriaZona, importarPotreros } from "../actions";
 
 export const metadata = { title: "Mapa" };
 
 export default async function Mapa({ params, searchParams }: PageProps<"/app/[slug]/mapa">) {
   const { slug } = await params;
-  const { color } = (await searchParams) as { color?: string };
+  const { color, asignar } = (await searchParams) as { color?: string; asignar?: string };
   const { org, rol } = await requireOrg(slug);
   const [potreros, modulos, fincas, zonas] = await Promise.all([
     potrerosConForraje(org.id, { geometria: true }).then((r) => r.potreros),
@@ -38,6 +38,8 @@ export default async function Mapa({ params, searchParams }: PageProps<"/app/[sl
         actualizarZona={actualizarZona.bind(null, slug)}
         guardarGeometriaZona={guardarGeometriaZona.bind(null, slug)}
         eliminarZona={eliminarZona.bind(null, slug)}
+        asignarModulos={asignarModulosMapa.bind(null, slug)}
+        asignarInicial={asignar === "1" && puede(rol, "administrador") && modulos.length > 0}
         zonas={zonas.map((z) => ({ id: z.id, nombre: z.nombre, tipo: z.tipo, areaHa: z.areaHa, geometria: z.geometria, anchoM: z.anchoM, largoM: z.largoM, fincaNombre: nombreFinca.get(z.fincaId) ?? "" }))}
         potreros={potreros.map((p) => ({
           id: p.id,

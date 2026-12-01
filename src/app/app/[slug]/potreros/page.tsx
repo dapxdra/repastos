@@ -125,7 +125,14 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
       <PageHeader
         titulo="Potreros"
         descripcion="Potreros agrupados por módulo de pastoreo: cada hato rota dentro de su módulo."
-        acciones={<Link href={`/app/${slug}/mapa`} className="btn-secondary">Dibujar o importar en el mapa</Link>}
+        acciones={
+          <>
+            {esAdmin && modulos.length > 0 && potreros.some((p) => p.tieneGeometria) && (
+              <Link href={`/app/${slug}/mapa?asignar=1`} className="btn-secondary">Asignar módulos en el mapa</Link>
+            )}
+            <Link href={`/app/${slug}/mapa`} className="btn-secondary">Dibujar o importar en el mapa</Link>
+          </>
+        }
       />
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <Card titulo={plural(potreros.length, "potrero")} icono={Fence}>

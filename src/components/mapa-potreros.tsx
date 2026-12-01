@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import type { Map as MLMap, Marker, GeoJSONSource } from "maplibre-gl";
 import type { TerraDraw } from "terra-draw";
 import turfArea from "@turf/area";
-import { PenLine, X, Undo2, Layers, ArrowRight, Check, FileUp, CheckCircle2, Trees, Trash2 } from "lucide-react";
+import { PenLine, X, Undo2, Layers, ArrowRight, Check, FileUp, CheckCircle2, Trees, Trash2, Paintbrush } from "lucide-react";
 import { ESTADOS, TIPOS_ZONA, TIPOS_ZONA_IDS, formatArea, formatNum, plural, type EstadoPotrero, type TipoZona, type UnidadArea } from "@/lib/dominio";
 import { ActionForm, BotonAccion, Field, Submit } from "@/components/forms";
 import { ModuloChip } from "@/components/ui";
@@ -72,6 +72,10 @@ type Props = {
   actualizarZona: (zonaId: string, p: Resultado, fd: FormData) => Promise<Resultado>;
   guardarGeometriaZona: (zonaId: string, geojson: string) => Promise<Resultado>;
   eliminarZona: (zonaId: string, p: Resultado) => Promise<Resultado>;
+  /** Guarda lo pintado en modo «Asignar módulos»: JSON [{ potreroId, moduloId | null }] */
+  asignarModulos?: (payload: string) => Promise<Resultado>;
+  /** Abre el mapa directamente en modo «Asignar módulos» */
+  asignarInicial?: boolean;
   alto?: string;
   colorInicial?: ColorPor;
 };
@@ -126,6 +130,8 @@ export function MapaPotreros({
   actualizarZona,
   guardarGeometriaZona,
   eliminarZona,
+  asignarModulos,
+  asignarInicial = false,
   alto = "h-[calc(100dvh-14rem)] lg:h-[calc(100dvh-11rem)]",
 }: Props) {
   const router = useRouter();
@@ -156,7 +162,36 @@ export function MapaPotreros({
   const [filas, setFilas] = useState<FilaImport[]>([]);
   const [leyendo, setLeyendo] = useState(false);
   const [aviso, setAviso] = useState<{ tono: "ok" | "error"; texto: string } | null>(null);
-  const [colorPor, setColorPor] = useState<ColorPor>(colorInicial === "modulo" && modulos.length === 0 ? "estado" : colorInicial);
+  const puedeAsignar = editable && !!asignarModulos && modulos.length > 0;
+  const [colorPor, setColorPor] = useState<ColorPor>(
+    asignarInicial && puedeAsignar ? "modulo" : colorInicial === "modulo" && modulos.length === 0 ? "estado" : colorInicial,
+  );
+
+  // ── Modo «Asignar módulos»: se elige un módulo (pincel) y se tocan los potreros en el mapa ──
+  const [asignando, setAsignando] = useState(asignarInicial && puedeAsignar);
+  /** Módulo con el que se pinta; null = quitar el módulo */
+  const [pincel, setPincel] = useState<string | null>(modulos[0]?.id ?? null);
+  /** Cambios sin guardar: potreroId → moduloId (null = sin módulo) */
+  const [cambios, setCambios] = useState<Record<string, string | null>>({});
+  /** Para «Deshacer»: valor previo de cada toque (undefined = no tenía cambio pendiente) */
+  const [historial, setHistorial] = useState<{ id: string; previo: string | null | undefined }[]>([]);
+  const [guardandoMods, setGuardandoMods] = useState(false);
+  const colorAntes = useRef<ColorPor>("estado");
+  const modPorId = useMemo(() => new Map(modulos.map((m) => [m.id, m])), [modulos]);
+  // Solo cuentan los cambios que siguen siendo distintos de lo guardado (tras guardar y refrescar se vacían solos).
+  const pendientes = useMemo(() => {
+    const original = new Map(potreros.map((p) => [p.id, p.modulo?.id ?? null]));
+    return Object.fromEntries(Object.entries(cambios).filter(([id, m]) => original.has(id) && original.get(id) !== m));
+  }, [cambios, potreros]);
+  const nPendientes = Object.keys(pendientes).length;
+  const moduloDe = useCallback(
+    (p: PotreroMapa): ModuloMapa | null => (p.id in pendientes ? (pendientes[p.id] ? modPorId.get(pendientes[p.id]!) ?? null : null) : p.modulo),
+    [pendientes, modPorId],
+  );
+  const colorEf = useCallback(
+    (p: PotreroMapa, modo: ColorPor) => (modo === "modulo" ? moduloDe(p)?.color ?? SIN_MODULO : colorDe(p, modo)),
+    [moduloDe],
+  );
 
   const conGeo = useMemo(() => potreros.filter((p) => p.geometria), [potreros]);
   const sinGeo = useMemo(() => potreros.filter((p) => !p.geometria), [potreros]);
@@ -184,11 +219,108 @@ export function MapaPotreros({
         type: "Feature" as const,
         id: p.id,
         geometry: p.geometria!,
-        properties: { id: p.id, color: colorDe(p, colorPor) },
+        properties: { id: p.id, color: colorEf(p, colorPor), cambio: asignando && p.id in pendientes },
       })),
     }),
-    [conGeo, colorPor],
+    [conGeo, colorPor, colorEf, asignando, pendientes],
   );
+
+  // Refs para el manejador de clics del mapa (se registra una sola vez al cargar).
+  const asignandoRef = useRef(asignando);
+  const pintarRef = useRef<(id: string) => void>(() => {});
+  useEffect(() => {
+    asignandoRef.current = asignando;
+  }, [asignando]);
+
+  /** Pinta un potrero con el módulo elegido; tocarlo otra vez con el mismo pincel lo devuelve a como estaba. */
+  const pintar = useCallback(
+    (id: string) => {
+      const p = potreros.find((x) => x.id === id);
+      if (!p) return;
+      const original = p.modulo?.id ?? null;
+      const actual = id in pendientes ? pendientes[id] : original;
+      const destino = actual === pincel ? original : pincel;
+      if (destino === actual) return;
+      setHistorial((h) => [...h, { id, previo: id in pendientes ? pendientes[id] : undefined }]);
+      setCambios(() => {
+        const n = { ...pendientes };
+        if (destino === original) delete n[id];
+        else n[id] = destino;
+        return n;
+      });
+    },
+    [potreros, pendientes, pincel],
+  );
+  useEffect(() => {
+    pintarRef.current = pintar;
+  }, [pintar]);
+
+  const deshacer = useCallback(() => {
+    const ultimo = historial.at(-1);
+    if (!ultimo) return;
+    setHistorial((h) => h.slice(0, -1));
+    setCambios(() => {
+      const n = { ...pendientes };
+      if (ultimo.previo === undefined) delete n[ultimo.id];
+      else n[ultimo.id] = ultimo.previo;
+      return n;
+    });
+  }, [historial, pendientes]);
+
+  const entrarAsignar = () => {
+    colorAntes.current = colorPor;
+    setColorPor("modulo");
+    setSeleccion(null);
+    setZonaSel(null);
+    setAviso(null);
+    setAsignando(true);
+  };
+
+  const salirAsignar = useCallback(() => {
+    if (nPendientes > 0 && !confirm(`Tienes ${plural(nPendientes, "cambio")} sin guardar. ¿Descartarlos?`)) return;
+    setCambios({});
+    setHistorial([]);
+    setAsignando(false);
+    setColorPor(colorAntes.current);
+  }, [nPendientes]);
+
+  async function guardarModulos() {
+    if (!asignarModulos || nPendientes === 0) return;
+    setGuardandoMods(true);
+    const r = await asignarModulos(JSON.stringify(Object.entries(pendientes).map(([potreroId, moduloId]) => ({ potreroId, moduloId }))));
+    setGuardandoMods(false);
+    if (r?.ok) {
+      // Los cambios se quedan pintados hasta que llegan los datos nuevos; luego `pendientes` los descarta solo.
+      setHistorial([]);
+      setAviso({ tono: "ok", texto: r.mensaje ?? "Guardado" });
+      router.refresh();
+    } else setAviso({ tono: "error", texto: r?.error ?? "No se pudo guardar. Intenta de nuevo." });
+  }
+
+  // Atajos: 1–9 eligen módulo, 0 = sin módulo, Ctrl+Z deshace, Esc sale.
+  useEffect(() => {
+    if (!asignando) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        deshacer();
+      } else if (e.key === "Escape") salirAsignar();
+      else if (e.key === "0") setPincel(null);
+      else if (/^[1-9]$/.test(e.key) && modulos[Number(e.key) - 1]) setPincel(modulos[Number(e.key) - 1].id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [asignando, deshacer, salirAsignar, modulos]);
+
+  // Avisa antes de salir de la página con cambios sin guardar.
+  useEffect(() => {
+    if (nPendientes === 0) return;
+    const onUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, [nPendientes]);
 
   // Inicializa el mapa una sola vez (MapLibre y Terra Draw se cargan solo en el navegador).
   useEffect(() => {
@@ -235,8 +367,9 @@ export function MapaPotreros({
           type: "line",
           source: "potreros",
           paint: {
-            "line-color": ["case", ["boolean", ["feature-state", "sel"], false], "#ffffff", ["get", "color"]],
-            "line-width": ["case", ["boolean", ["feature-state", "sel"], false], 3, 2],
+            // Blanco y más grueso: seleccionado, o pintado en «Asignar módulos» sin guardar
+            "line-color": ["case", ["any", ["boolean", ["feature-state", "sel"], false], ["boolean", ["get", "cambio"], false]], "#ffffff", ["get", "color"]],
+            "line-width": ["case", ["any", ["boolean", ["feature-state", "sel"], false], ["boolean", ["get", "cambio"], false]], 3, 2],
           },
         });
         map.addSource("zonas", { type: "geojson", data: { type: "FeatureCollection", features: [] }, promoteId: "id" });
@@ -285,6 +418,12 @@ export function MapaPotreros({
         // Un toque elige el área no pastoreable si cae sobre ella; si no, el potrero de abajo
         map.on("click", (e) => {
           if (draw.current?.getMode() === "polygon" || draw.current?.getMode() === "linestring" || importando.current) return;
+          // Asignando módulos: el toque pinta el potrero (aunque tenga un bosque o camino encima)
+          if (asignandoRef.current) {
+            const id = map.queryRenderedFeatures(e.point, { layers: ["potreros-fill"] })[0]?.properties?.id as string | undefined;
+            if (id) pintarRef.current(id);
+            return;
+          }
           const fs = map.queryRenderedFeatures(e.point, { layers: ["zonas-fill", "potreros-fill"] });
           const z = fs.find((x) => x.layer.id === "zonas-fill")?.properties?.id as string | undefined;
           const p = fs.find((x) => x.layer.id === "potreros-fill")?.properties?.id as string | undefined;
@@ -347,17 +486,32 @@ export function MapaPotreros({
     if (!listo || !map) return;
     (map.getSource("potreros") as GeoJSONSource).setData(geojson);
     marcadores.current.forEach((m) => m.remove());
+    marcadores.current = [];
+    // Al pintar se re-crean seguido: si llega otra actualización antes de cargar maplibre, esta se descarta.
+    let cancelado = false;
     (async () => {
       const maplibregl = await import("maplibre-gl");
+      if (cancelado) return;
       marcadores.current = conGeo.map((p) => {
         const el = document.createElement("div");
         el.className =
           "pointer-events-none rounded-md bg-surface/90 px-1.5 py-0.5 text-[11px] font-semibold text-foreground shadow backdrop-blur-sm whitespace-nowrap";
         el.textContent = p.nombre;
+        if (asignando) {
+          // Debajo del nombre, el módulo (o «Sin módulo»), para no depender solo del color
+          const m = document.createElement("span");
+          m.className = "block text-[10px] font-medium text-muted";
+          m.textContent = moduloDe(p)?.nombre ?? "Sin módulo";
+          el.append(m);
+          el.classList.add("text-center");
+        }
         return new maplibregl.Marker({ element: el }).setLngLat(centroide(p.geometria!)).addTo(map);
       });
     })();
-  }, [listo, geojson, conGeo]);
+    return () => {
+      cancelado = true;
+    };
+  }, [listo, geojson, conGeo, asignando, moduloDe]);
 
   useEffect(() => {
     const map = mapa.current;
@@ -370,6 +524,14 @@ export function MapaPotreros({
     if (!listo || !map) return;
     zonas.forEach((z) => map.setFeatureState({ source: "zonas", id: z.id }, { sel: z.id === zonaSel }));
   }, [listo, zonaSel, zonas]);
+
+  // Los colores de módulo son pastel (leyenda tipo QGIS): sobre el satélite necesitan más opacidad.
+  useEffect(() => {
+    const map = mapa.current;
+    if (!listo || !map) return;
+    const [sel, normal] = colorPor === "modulo" ? [0.8, 0.62] : [0.6, 0.38];
+    map.setPaintProperty("potreros-fill", "fill-opacity", ["case", ["boolean", ["feature-state", "sel"], false], sel, normal]);
+  }, [listo, colorPor]);
 
   // Resalta el potrero seleccionado.
   useEffect(() => {
@@ -527,7 +689,7 @@ export function MapaPotreros({
         <div ref={contenedor} className="size-full" role="region" aria-label="Mapa satelital de potreros" />
 
         {/* Leyenda y modo de color */}
-        <div className="absolute bottom-3 left-3 right-14 flex flex-col items-start gap-1.5">
+        <div className={`absolute bottom-3 left-3 right-14 flex-col items-start gap-1.5 ${asignando ? "hidden" : "flex"}`}>
           {(
             <div role="radiogroup" aria-label="Colorear potreros por" className="flex rounded-lg bg-surface/90 p-0.5 text-xs font-semibold text-foreground shadow-sm backdrop-blur-sm">
               {(["estado", "prioridad", ...(modulos.length ? (["modulo"] as const) : [])] as ColorPor[]).map((m) => (
@@ -576,13 +738,61 @@ export function MapaPotreros({
 
         {/* Barra de dibujo */}
         {editable && (
-          <div className="absolute left-3 top-3 flex flex-wrap gap-2">
-            {lectura ? null : !dibujando ? (
+          <div className={`absolute left-3 top-3 flex flex-wrap gap-2 ${asignando ? "right-14" : ""}`}>
+            {asignando ? (
+              <div className="w-full rounded-xl bg-surface/95 p-2 shadow-lg backdrop-blur" data-testid="pincel">
+                <div className="flex items-center gap-2 pb-2 pl-1 text-xs">
+                  <Paintbrush className="size-4 shrink-0 text-primary" aria-hidden />
+                  <span className="font-semibold">
+                    Elige un módulo y toca los potreros<span className="hidden sm:inline"> en el mapa</span>
+                  </span>
+                  <span className="ml-auto flex shrink-0 items-center gap-1">
+                    <button type="button" className="btn-ghost min-h-9 px-2" onClick={deshacer} disabled={historial.length === 0} aria-label="Deshacer" title="Deshacer (Ctrl+Z)">
+                      <Undo2 className="size-4" aria-hidden />
+                    </button>
+                    <button type="button" className="btn min-h-9 px-3" onClick={guardarModulos} disabled={nPendientes === 0 || guardandoMods}>
+                      <Check className="size-4" aria-hidden />
+                      {guardandoMods ? "Guardando…" : nPendientes ? `Guardar (${nPendientes})` : "Guardar"}
+                    </button>
+                    <button type="button" className="btn-ghost min-h-9 px-2" onClick={salirAsignar} aria-label="Salir de asignar módulos" title="Salir (Esc)">
+                      <X className="size-4" aria-hidden />
+                    </button>
+                  </span>
+                </div>
+                <div role="radiogroup" aria-label="Módulo para pintar" className="flex gap-1.5 overflow-x-auto pb-0.5">
+                  {[...modulos, null].map((m, i) => {
+                    const activo = pincel === (m?.id ?? null);
+                    return (
+                      <button
+                        key={m?.id ?? "sin"}
+                        type="button"
+                        role="radio"
+                        aria-checked={activo}
+                        onClick={() => setPincel(m?.id ?? null)}
+                        title={m ? (i < 9 ? `Tecla ${i + 1}` : undefined) : "Tecla 0"}
+                        className={`flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold transition ${
+                          activo ? "bg-foreground text-surface shadow" : "bg-surface-2 text-foreground hover:bg-border"
+                        }`}
+                      >
+                        <span className="size-3 rounded-sm ring-1 ring-black/20" style={{ background: m?.color ?? SIN_MODULO }} aria-hidden />
+                        {m?.nombre ?? "Sin módulo"}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : lectura ? null : !dibujando ? (
               <>
                 <button type="button" className="btn shadow-lg" onClick={() => empezarDibujo("nuevo")} disabled={!listo || fincas.length === 0}>
                   <PenLine className="size-4" aria-hidden />
                   Dibujar
                 </button>
+                {puedeAsignar && conGeo.length > 0 && (
+                  <button type="button" className="btn-secondary shadow-lg" onClick={entrarAsignar} disabled={!listo}>
+                    <Paintbrush className="size-4" aria-hidden />
+                    Asignar módulos
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn-secondary shadow-lg"
@@ -669,7 +879,60 @@ export function MapaPotreros({
             </button>
           </p>
         )}
-        {lectura ? (
+        {asignando ? (
+          <div className="card card-pad" data-testid="panel-asignar">
+            <div className="mb-2 flex items-start justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-lg font-bold">
+                <Paintbrush className="size-4 text-primary" aria-hidden /> Asignar módulos
+              </h2>
+              <button type="button" className="btn-ghost -mr-2 -mt-1" onClick={salirAsignar} aria-label="Salir de asignar módulos">
+                <X className="size-4" aria-hidden />
+              </button>
+            </div>
+            <p className="text-sm text-muted">
+              Elige un módulo y toca los potreros en el mapa o en la lista. Si tocas otra vez con el mismo módulo, el potrero vuelve a como estaba.
+            </p>
+            <ul role="radiogroup" aria-label="Módulo para pintar" className="mt-3 space-y-1">
+              {[...modulos, null].map((m, i) => {
+                const ps = potreros.filter((p) => (moduloDe(p)?.id ?? null) === (m?.id ?? null));
+                if (!m && ps.length === 0) return null;
+                const activo = pincel === (m?.id ?? null);
+                return (
+                  <li key={m?.id ?? "sin"}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={activo}
+                      onClick={() => setPincel(m?.id ?? null)}
+                      className={`flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm transition ${activo ? "bg-surface-2 ring-2 ring-foreground" : "hover:bg-surface-2"}`}
+                    >
+                      <span className="size-4 shrink-0 rounded ring-1 ring-black/15" style={{ background: m?.color ?? SIN_MODULO }} aria-hidden />
+                      <span className="min-w-0 flex-1 truncate font-medium">{m?.nombre ?? "Sin módulo"}</span>
+                      <span className="num shrink-0 text-xs text-muted">
+                        {plural(ps.length, "potrero")} · {formatArea(ps.reduce((s, p) => s + (p.areaUtilHa ?? 0), 0), unidad, 1)}
+                      </span>
+                      {(m ? i < 9 : true) && (
+                        <kbd className="hidden shrink-0 rounded border border-border px-1 text-[10px] text-muted lg:inline">{m ? i + 1 : 0}</kbd>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+              <span className="flex-1 text-sm">
+                {nPendientes ? <><b className="num">{nPendientes}</b> sin guardar</> : <span className="text-muted">Sin cambios pendientes</span>}
+              </span>
+              <button type="button" className="btn-ghost" onClick={deshacer} disabled={historial.length === 0}>
+                <Undo2 className="size-4" aria-hidden /> Deshacer
+              </button>
+              <button type="button" className="btn" onClick={guardarModulos} disabled={nPendientes === 0 || guardandoMods}>
+                <Check className="size-4" aria-hidden /> {guardandoMods ? "Guardando…" : "Guardar"}
+              </button>
+            </div>
+            <p className="mt-2 hidden text-xs text-muted lg:block">Atajos: 1–9 elige módulo, 0 sin módulo, Ctrl+Z deshace, Esc sale.</p>
+          </div>
+        ) : lectura ? (
           <PanelImportar
             archivo={lectura.archivo}
             poligonos={lectura.poligonos}
@@ -960,17 +1223,20 @@ export function MapaPotreros({
               <li key={p.id}>
                 <button
                   type="button"
-                  onClick={() => irA(p)}
-                  aria-pressed={seleccion === p.id}
-                  className={`flex min-h-12 w-full items-center gap-3 px-4 text-left text-sm hover:bg-surface-2 ${seleccion === p.id ? "bg-surface-2" : ""}`}
+                  onClick={() => (asignando ? pintar(p.id) : irA(p))}
+                  aria-pressed={asignando ? undefined : seleccion === p.id}
+                  title={asignando ? `Pintar con ${pincel ? modPorId.get(pincel)?.nombre : "Sin módulo"}` : undefined}
+                  className={`flex min-h-12 w-full items-center gap-3 px-4 text-left text-sm hover:bg-surface-2 ${!asignando && seleccion === p.id ? "bg-surface-2" : ""}`}
                 >
                   <span
-                    className="size-2.5 shrink-0 rounded-full"
-                    style={{ background: colorDe(p, colorPor) }}
+                    className={`size-2.5 shrink-0 rounded-full ${asignando && p.id in pendientes ? "ring-2 ring-foreground ring-offset-1 ring-offset-surface" : ""}`}
+                    style={{ background: colorEf(p, colorPor) }}
                     aria-hidden
                   />
                   <span className="min-w-0 flex-1 truncate font-medium">{p.nombre}</span>
-                  <span className="text-xs text-muted">{p.geometria ? formatArea(p.areaUtilHa, unidad, 1) : "sin dibujar"}</span>
+                  <span className="truncate text-xs text-muted">
+                    {asignando ? moduloDe(p)?.nombre ?? "Sin módulo" : p.geometria ? formatArea(p.areaUtilHa, unidad, 1) : "sin dibujar"}
+                  </span>
                 </button>
               </li>
             ))}
