@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
-import { ArrowLeft, Bug, CalendarClock, Mountain, ClipboardList, FileText, History, Leaf, Pencil, Ruler, Sprout, Upload } from "lucide-react";
+import { ArrowLeft, Bug, CalendarCheck, CalendarClock, Mountain, ClipboardList, FileText, GitCompareArrows, History, Leaf, Map as MapaIcono, Pencil, Ruler, Sprout, Upload } from "lucide-react";
 import { db, schema } from "@/db";
 import { puede, requireOrg } from "@/lib/tenant";
-import { modulosDeOrg, potrerosConForraje } from "@/lib/consultas";
-import { PRIORIDADES, descansoPorHojas } from "@/lib/forraje";
+import { modulosDeOrg, potrerosConForraje, tiposPastoDeOrg } from "@/lib/consultas";
+import { MADUREZ_LISTO, PRIORIDADES, descansoPorHojas } from "@/lib/forraje";
 import { N_ANUAL_MAX, aAnalisis, cice, recomendar, saturacionTolerada } from "@/lib/suelo";
 import { NIVELES_PLAGA, PLAGAS, nivelPlaga } from "@/lib/plagas";
 import {
@@ -29,7 +29,9 @@ import {
 } from "@/lib/dominio";
 import { Card, EstadoBadge, ModuloChip, PageHeader, Tabla } from "@/components/ui";
 import { ActionForm, Field, Submit } from "@/components/forms";
-import { actualizarPotrero, subirArchivo } from "../../actions";
+import { SelectorPasto } from "@/components/selector-pasto";
+import { GraficaLineas } from "@/components/grafica-lineas";
+import { actualizarPotrero, guardarTipoPasto, subirArchivo } from "../../actions";
 
 export const metadata = { title: "Potrero" };
 
@@ -44,7 +46,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
   const p = todos.find((x) => x.id === id);
   if (!p) notFound();
 
-  const [[extra], pastoreos, aplicaciones, aforos, archivos, modulos, eventos, ultimas] = await Promise.all([
+  const [[extra], pastoreos, aplicaciones, aforos, archivos, modulos, eventos, ultimas, tipos] = await Promise.all([
     db.select({ notas: schema.potreros.notas }).from(schema.potreros).where(and(eq(schema.potreros.id, id), eq(schema.potreros.orgId, org.id))),
     db
       .select({ id: schema.pastoreos.id, entrada: schema.pastoreos.fechaEntrada, salida: schema.pastoreos.fechaSalida, cabezas: schema.pastoreos.cabezas, lote: schema.lotes.nombre })
@@ -87,6 +89,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
         from aplicaciones a join productos pr on pr.id = a.producto_id
        where a.potrero_id = ${id} and a.org_id = ${org.id} and pr.tipo <> 'otro'
        group by 1`),
+    tiposPastoDeOrg(org.id),
   ]);
 
   // Nutrientes aplicados en los últimos 365 días (kg/ha) según la composición de etiqueta del catálogo
@@ -126,6 +129,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
     { n: 0, p: 0, k: 0, cao: 0, mgo: 0, s: 0 },
   );
   const suelo = analisis[0] ? aAnalisis(analisis[0]) : null;
+  const pred = p.pred;
   const recSuelo = suelo ? recomendar(suelo, saturacionTolerada(p.tipoPasto)) : null;
   // Último conteo de cada plaga en 60 días
   const plagas = monitoreos.filter((m, i, xs) => xs.findIndex((x) => x.plaga === m.plaga) === i);
@@ -141,7 +145,24 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
   return (
     <>
       <Link href={`/app/${slug}/potreros`} className="btn-ghost -ml-3 mb-2"><ArrowLeft className="size-4" aria-hidden />Potreros</Link>
-      <PageHeader titulo={p.nombre} descripcion={`${p.fincaNombre} · ${p.tipoPasto ?? "Pasto sin definir"} · ${areaTexto}`} acciones={<>{modulos.length > 0 && <ModuloChip modulo={p.modulo} />}<EstadoBadge estado={p.estado} /></>} />
+      <PageHeader
+        titulo={p.nombre}
+        descripcion={`${p.fincaNombre} · ${p.tipoPasto ?? "Pasto sin definir"} · ${areaTexto}${p.altitudMsnm != null ? ` · ${p.altitudMsnm} msnm` : ""}`}
+        acciones={
+          <>
+            {modulos.length > 0 && <ModuloChip modulo={p.modulo} />}
+            <EstadoBadge estado={p.estado} />
+            {p.tieneGeometria && (
+              <Link href={`/app/${slug}/mapa?sel=${p.id}`} className="btn-ghost min-h-9" data-tip="Ver este potrero en el mapa">
+                <MapaIcono className="size-4" aria-hidden /> Mapa
+              </Link>
+            )}
+            <Link href={`/app/${slug}/comparar?ids=${p.id}`} className="btn-ghost min-h-9" data-tip="Comparar con otros potreros o ver sus ciclos de pastoreo">
+              <GitCompareArrows className="size-4" aria-hidden /> Comparar
+            </Link>
+          </>
+        }
+      />
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
@@ -161,13 +182,13 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
       </div>
 
       <div className="mb-4 grid gap-4 lg:grid-cols-[1fr_1fr]">
-        <Card titulo="Forraje" icono={Leaf} acciones={<span className="chip bg-surface-2 text-foreground"><span className="size-2 rounded-full" style={{ background: PRIORIDADES[p.prioridad].color }} aria-hidden />{PRIORIDADES[p.prioridad].label}</span>}>
+        <Card titulo="Forraje" icono={Leaf} ayuda="Aforo automático: parte del último aforo o del residuo del último pastoreo y suma el crecimiento de cada día con la temperatura, la lluvia y la evapotranspiración descargadas para la finca" acciones={<span className="chip bg-surface-2 text-foreground"><span className="size-2 rounded-full" style={{ background: PRIORIDADES[p.prioridad].color }} aria-hidden />{PRIORIDADES[p.prioridad].label}</span>}>
           {p.est.cobertura == null ? (
             <p className="text-sm text-muted">Sin datos. Registra un aforo o un pastoreo con salida para estimar la cobertura.</p>
           ) : (
             <>
               <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
-                <div><dt className="text-xs text-muted">Cobertura {p.est.fuente === "aforo" ? "(aforo)" : "estimada"}</dt><dd className="num font-display text-xl font-bold">{formatNum(p.est.cobertura, 0)}<span className="text-xs font-normal text-muted"> kg MS/ha</span></dd></div>
+                <div><dt className="text-xs text-muted">Cobertura {p.est.fuente === "aforo" ? "(aforo)" : "automática"}</dt><dd className="num font-display text-xl font-bold">{formatNum(p.est.cobertura, 0)}<span className="text-xs font-normal text-muted"> kg MS/ha</span></dd></div>
                 <div><dt className="text-xs text-muted">Crecimiento</dt><dd className="num font-display text-xl font-bold">{formatNum(p.est.tasa, 0)}<span className="text-xs font-normal text-muted"> kg/ha/día</span></dd></div>
                 <div><dt className="text-xs text-muted">Hojas por rebrote</dt><dd className="num font-display text-xl font-bold">{p.est.hojas == null ? "—" : formatNum(p.est.hojas, 1)}<span className="text-xs font-normal text-muted"> de {p.est.parametros.hojasObjetivo}</span></dd></div>
                 <div><dt className="text-xs text-muted">En 7 días</dt><dd className="num font-semibold">{formatNum(p.est.en7, 0)} kg MS/ha</dd></div>
@@ -206,7 +227,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
             </>
           )}
         </Card>
-        <Card titulo="Suelo y plagas" icono={Mountain} acciones={<Link href={`/app/${slug}/suelos`} className="btn-ghost">Suelos</Link>}>
+        <Card titulo="Suelo y plagas" ayuda="Último análisis de suelo que incluye este potrero y conteos de plagas recientes" icono={Mountain} acciones={<Link href={`/app/${slug}/suelos`} className="btn-ghost">Suelos</Link>}>
           {suelo && recSuelo ? (
             <div className="text-sm">
               <p className="text-xs text-muted">Análisis «{analisis[0].nombre}» del {fechaCortaCR(analisis[0].fecha)}</p>
@@ -241,7 +262,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
             )}
           </div>
         </Card>
-        <Card titulo="Días desde" icono={CalendarClock}>
+        <Card titulo="Días desde" ayuda="Días desde el último pastoreo, abono, fumigación, chapia y otras labores en este potrero" icono={CalendarClock}>
           {(() => {
             const desde = (f: string | null | undefined) => (f ? diasEntre(f, hoy) : null);
             const fam = new Map(ultimas.rows.map((r) => [r.familia, r.fecha]));
@@ -270,8 +291,60 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
         </Card>
       </div>
 
+      <Card
+        titulo="Predicción"
+        icono={CalendarCheck}
+        className="mb-4"
+        ayuda="Proyección día a día con el pronóstico del clima (16 días) y después la estacionalidad de la zona. Se recalcula sola cada día y con cada aforo o pastoreo"
+      >
+        {pred.curva.length === 0 ? (
+          <p className="text-sm text-muted">Sin datos para proyectar. Registra un aforo o un pastoreo con salida.</p>
+        ) : (
+          <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
+            <dl className="grid grid-cols-2 content-start gap-3 text-sm lg:grid-cols-1">
+              {pred.salidaPrevista && (
+                <div><dt className="text-xs text-muted">Salida prevista del ganado</dt><dd className="font-semibold">{fechaCortaCR(pred.salidaPrevista)}</dd></div>
+              )}
+              {pred.libreEl && (
+                <div><dt className="text-xs text-muted">Termina el tiempo de espera</dt><dd className="font-semibold text-warning">{fechaCortaCR(pred.libreEl)}</dd></div>
+              )}
+              <div>
+                <dt className="text-xs text-muted">Listo para pastorear</dt>
+                <dd className="font-display text-lg font-bold">
+                  {pred.listoEl == null ? "En más de 60 días" : pred.diasParaListo === 0 ? "Hoy" : `${fechaCortaCR(pred.listoEl)} (en ${pred.diasParaListo} d)`}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Se pasa si no se pastorea</dt>
+                <dd className="font-semibold">{pred.pasaEl == null ? "En más de 60 días" : pred.pasaEl <= hoy ? "Ya está pasado" : fechaCortaCR(pred.pasaEl)}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Cobertura en 30 días</dt>
+                <dd className="num font-semibold">{formatNum(pred.curva[30]?.kg, 0)} kg MS/ha</dd>
+              </div>
+              <p className="col-span-2 text-xs text-muted lg:col-span-1">
+                {pred.pronosticoHasta ? `Con el pronóstico del clima hasta el ${fechaCortaCR(pred.pronosticoHasta)}; después, la estacionalidad de la zona.` : "Sin pronóstico descargado: usa la estacionalidad de la zona."}
+              </p>
+            </dl>
+            <GraficaLineas
+              series={[{ id: p.id, nombre: p.nombre, color: "var(--primary)", puntos: pred.curva.map((c) => ({ fecha: c.fecha, valor: c.kg })) }]}
+              referencias={[
+                { valor: Math.round(p.est.parametros.residuo + (p.est.parametros.entrada - p.est.parametros.residuo) * MADUREZ_LISTO), etiqueta: "Punto de pastoreo" },
+                { valor: p.est.parametros.residuo, etiqueta: "Residuo" },
+              ]}
+              marcas={[
+                ...(pred.listoEl && pred.listoEl !== hoy ? [{ fecha: pred.listoEl, etiqueta: "Listo" }] : []),
+                ...(pred.pronosticoHasta ? [{ fecha: pred.pronosticoHasta, etiqueta: "Fin del pronóstico" }] : []),
+              ]}
+              unidad="kg MS/ha"
+              descripcion={`Cobertura proyectada de ${p.nombre} en los próximos 60 días: hoy ${formatNum(pred.curva[0].kg, 0)} kg MS/ha y en 30 días ${formatNum(pred.curva[30]?.kg, 0)}. Usa las flechas para recorrer las fechas.`}
+            />
+          </div>
+        )}
+      </Card>
+
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card titulo="Labores" icono={ClipboardList} acciones={<Link href={`/app/${slug}/labores`} className="btn-ghost">Registrar</Link>}>
+        <Card titulo="Labores" ayuda="Siembras, chapias, cosechas, riegos y tareas de este potrero" icono={ClipboardList} acciones={<Link href={`/app/${slug}/labores`} className="btn-ghost">Registrar</Link>}>
           {eventos.length === 0 ? (
             <p className="text-sm text-muted">Sin labores registradas.</p>
           ) : (
@@ -289,7 +362,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
             </ul>
           )}
         </Card>
-        <Card titulo="Pastoreos" icono={History}>
+        <Card titulo="Pastoreos" ayuda="Entradas y salidas de ganado en este potrero" icono={History}>
           {pastoreos.length === 0 ? <p className="text-sm text-muted">Sin pastoreos.</p> : (
             <Tabla>
               <thead><tr><th>Lote</th><th>Entrada</th><th>Salida</th><th className="text-right">Días</th></tr></thead>
@@ -307,7 +380,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
           )}
         </Card>
 
-        <Card titulo="Aplicaciones" icono={Sprout}>
+        <Card titulo="Aplicaciones" ayuda="Abonos, foliares y agroquímicos aplicados en este potrero, con su tiempo de espera" icono={Sprout}>
           {aplicaciones.length === 0 ? <p className="text-sm text-muted">Sin aplicaciones.</p> : (
             <Tabla>
               <thead><tr><th>Fecha</th><th>Producto</th><th className="text-right">Dosis/{ut}</th><th className="text-right">Costo</th><th>Espera</th></tr></thead>
@@ -326,7 +399,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
           )}
         </Card>
 
-        <Card titulo="Aforos" icono={Ruler}>
+        <Card titulo="Aforos" ayuda="Aforos medidos en este potrero. Entre aforos, el aforo automático estima la cobertura con el clima" icono={Ruler}>
           {aforos.length === 0 ? <p className="text-sm text-muted">Sin aforos. <Link className="text-primary underline" href={`/app/${slug}/campo`}>Registrar</Link></p> : (
             <ul className="space-y-2 text-sm">
               {aforos.map((a) => (
@@ -339,7 +412,7 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
           )}
         </Card>
 
-        <Card titulo="Fotos y documentos" icono={FileText}>
+        <Card titulo="Fotos y documentos" ayuda="Fotos, mapas y documentos de este potrero" icono={FileText}>
           <ul className="mb-3 divide-y divide-border text-sm">
             {archivos.length === 0 && <li className="text-muted">Sin archivos.</li>}
             {archivos.map((a) => (
@@ -361,13 +434,13 @@ export default async function DetallePotrero({ params }: PageProps<"/app/[slug]/
         </Card>
 
         {esAdmin && (
-          <Card titulo="Editar potrero" icono={Pencil} className="lg:col-span-2">
+          <Card titulo="Editar potrero" ayuda="Nombre, pasto, módulo, objetivos de descanso y descuentos de área" icono={Pencil} className="lg:col-span-2">
             <ActionForm action={actualizarPotrero.bind(null, slug, p.id)} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" version={JSON.stringify([p.nombre, p.moduloId, p.tipoPasto, p.areaHa, p.descuentoHa, p.diasDescansoObjetivo, p.diasOcupacionObjetivo, extra?.notas, p.altitudMsnm])}>
               <Field label="Nombre" name="nombre" required><input className="input" defaultValue={p.nombre} /></Field>
               <Field label="Tipo de pasto" name="tipoPasto">
-                <input className="input" list="pastos-cr" defaultValue={p.tipoPasto ?? ""} />
+                <SelectorPasto opciones={tipos.opciones} guardar={guardarTipoPasto.bind(null, slug)} defaultValue={p.tipoPasto ?? ""} />
               </Field>
-              <Field label="Altitud (msnm)" name="altitud" hint="Vacío = la de la finca. Útil en fincas de ladera">
+              <Field label="Altitud (msnm)" name="altitud" hint={p.tieneGeometria ? "Se calcula sola de la zona del mapa al dibujar o editar el límite; puedes corregirla" : "Vacío = la de la finca. Útil en fincas de ladera"}>
                 <input className="input" type="number" inputMode="numeric" min={0} max={4000} step={1} defaultValue={p.altitudMsnm ?? ""} placeholder={String(p.est.contexto.altitudMsnm)} />
               </Field>
               {modulos.length > 0 ? (

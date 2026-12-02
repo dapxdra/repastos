@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { puede, requireOrg } from "@/lib/tenant";
-import { calibracionAlturaOrg, potrerosConEstado } from "@/lib/consultas";
+import { calibracionAlturaOrg, potrerosConEstado, tiposPastoDeOrg } from "@/lib/consultas";
 import { parametrosPasto } from "@/lib/forraje";
 import { PageHeader } from "@/components/ui";
 import { RegistroCampo, type DatosCampo } from "./registro-campo";
@@ -24,6 +24,7 @@ export default async function Registrar({ params }: PageProps<"/app/[slug]/regis
     );
   }
 
+  const { propios } = await tiposPastoDeOrg(org.id);
   const [potreros, lotes, fincas, factor] = await Promise.all([
     potrerosConEstado(org.id),
     db
@@ -32,7 +33,7 @@ export default async function Registrar({ params }: PageProps<"/app/[slug]/regis
       .where(eq(schema.lotes.orgId, org.id))
       .orderBy(schema.lotes.nombre),
     db.select({ id: schema.fincas.id, nombre: schema.fincas.nombre }).from(schema.fincas).where(eq(schema.fincas.orgId, org.id)),
-    calibracionAlturaOrg(org.id),
+    calibracionAlturaOrg(org.id, propios),
   ]);
 
   const datos: DatosCampo = {
@@ -41,13 +42,14 @@ export default async function Registrar({ params }: PageProps<"/app/[slug]/regis
     fincas,
     lotes,
     potreros: potreros.map((p) => {
-      const pp = parametrosPasto(p.tipoPasto);
+      const pp = parametrosPasto(p.tipoPasto, propios);
       return {
         id: p.id,
         nombre: p.nombre,
         modulo: p.modulo ? { id: p.modulo.id, nombre: p.modulo.nombre, color: p.modulo.color } : null,
         tipoPasto: p.tipoPasto,
         pasto: pp.label,
+        pastoClave: pp.clave,
         alturaEntrada: pp.alturaEntrada,
         alturaSalida: pp.alturaSalida,
         hojasObjetivo: pp.hojasObjetivo,

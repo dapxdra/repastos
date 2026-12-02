@@ -101,11 +101,25 @@ export const PASTO_GENERICO: ParametrosPasto = {
   alturaSalida: 12,
 };
 
-const normalizar = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+export const normalizarPasto = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+const normalizar = normalizarPasto;
 
-export function parametrosPasto(tipoPasto: string | null | undefined): ParametrosPasto {
+/** Especies de referencia por clave (para los tipos de pasto propios de una ganadería). */
+export const ESPECIES_BASE = [...PASTOS, PASTO_GENERICO];
+export const especiePorClave = (clave: string | null | undefined) => ESPECIES_BASE.find((p) => p.clave === clave) ?? PASTO_GENERICO;
+
+/**
+ * Tipos de pasto agregados por la ganadería: nombre normalizado → clave de la especie de referencia.
+ * Se arma con `mapaTiposPasto` a partir de la tabla tipos_pasto.
+ */
+export type TiposPropios = Map<string, string>;
+export const mapaTiposPasto = (tipos: { nombre: string; base: string }[]): TiposPropios => new Map(tipos.map((t) => [normalizar(t.nombre), t.base]));
+
+export function parametrosPasto(tipoPasto: string | null | undefined, propios?: TiposPropios): ParametrosPasto {
   if (!tipoPasto) return PASTO_GENERICO;
   const n = normalizar(tipoPasto);
+  const base = propios?.get(n);
+  if (base) return { ...especiePorClave(base), label: tipoPasto };
   return PASTOS.find((p) => n.includes(p.clave)) ?? (/marandu|toledo|decumbens|brizantha|humidicola/.test(n) ? PASTOS.find((p) => p.clave === "brachiaria")! : PASTO_GENERICO);
 }
 
@@ -167,9 +181,34 @@ export type ContextoClima = {
    * se asume un potrero abonado (la tasa de referencia) para no castigar a quien no los anota.
    */
   nitrogeno?: { fecha: string; kgHa: number }[];
-  /** Fecha de hoy: después de hoy no hay lluvia medida y se usa la estacionalidad */
+  /** Fecha de hoy: después de hoy no hay lluvia medida y se usa la estacionalidad (salvo el pronóstico de `meteo`) */
   hoy?: string;
+  /**
+   * Clima diario descargado de internet (Open-Meteo): temperatura media y ETo por fecha, incluido el pronóstico.
+   * La lluvia descargada ya viene mezclada en `lluvia` (el pluviómetro manda donde hay dato).
+   */
+  meteo?: {
+    temp: Map<string, number>;
+    eto: Map<string, number>;
+    /** Altitud de la celda del modelo meteorológico: la temperatura se corrige a la del potrero */
+    elevacionRef: number;
+    /** Último día con datos (fin del pronóstico) */
+    hasta: string;
+  };
 };
+
+/** Gradiente térmico de CR: −0,58 °C cada 100 m. */
+const GRADIENTE_T = 0.0058;
+
+/**
+ * Temperatura media del día a la altitud del potrero: la descargada (corregida por la diferencia de altitud
+ * con la celda del modelo) o, sin datos, la media anual por altitud.
+ */
+export function temperaturaDia(fecha: string, ctx: ContextoClima) {
+  const t = ctx.meteo?.temp.get(fecha);
+  if (t == null) return temperaturaPorAltitud(ctx.altitudMsnm);
+  return t - GRADIENTE_T * (ctx.altitudMsnm - ctx.meteo!.elevacionRef);
+}
 
 // ───────────── Balance hídrico ─────────────
 
@@ -192,8 +231,10 @@ const KC_PASTO = 0.95;
 /** Lámina de riego si la labor no trae los mm. */
 export const LAMINA_RIEGO_MM = 20;
 
-/** ETo del día, menor en altura (más frío): ~ −8 % cada 1000 m. */
+/** ETo del día: la descargada si hay; si no, la de referencia del régimen, menor en altura (~ −8 % cada 1000 m). */
 export function etoDia(fecha: string, ctx: ContextoClima) {
+  const medida = ctx.meteo?.eto.get(fecha);
+  if (medida != null) return medida;
   const mes = Number(fecha.slice(5, 7)) - 1;
   return ETO[ctx.regimen][mes] * Math.max(0.6, 1 - 0.00008 * Math.max(0, ctx.altitudMsnm));
 }
@@ -271,7 +312,9 @@ export function factorTemperatura(p: ParametrosPasto, t: number) {
  */
 export function factorAgua(fecha: string, ctx: ContextoClima) {
   const hoy = ctx.hoy ?? hoyCR();
-  if (fecha <= hoy && ctx.lluvia?.size && pluviometroAlDia(ctx.lluvia, fecha)) {
+  // Con clima descargado, el balance sigue con la lluvia pronosticada hasta el fin del pronóstico
+  const limite = ctx.meteo && ctx.meteo.hasta > hoy ? ctx.meteo.hasta : hoy;
+  if (fecha <= limite && ctx.lluvia?.size && pluviometroAlDia(ctx.lluvia, fecha)) {
     const f = factorBalance(fecha, ctx, ctx.lluvia);
     if (f != null) return f;
   }
@@ -308,7 +351,7 @@ export function factorNitrogeno(fecha: string, ctx: ContextoClima) {
 
 /** Tasa de crecimiento esperada (kg MS/ha/día) para un pasto en una fecha. */
 export function tasaCrecimiento(p: ParametrosPasto, fecha: string, ctx: ContextoClima, calibracion = 1) {
-  const t = temperaturaPorAltitud(ctx.altitudMsnm);
+  const t = temperaturaDia(fecha, ctx);
   return p.tasaMax * factorTemperatura(p, t) * factorAgua(fecha, ctx) * factorNitrogeno(fecha, ctx) * calibracion;
 }
 
@@ -327,6 +370,8 @@ export function descansoPorHojas(p: ParametrosPasto, altitudMsnm: number, hojas 
 
 export type EntradaEstimacion = {
   tipoPasto: string | null;
+  /** Parámetros ya resueltos (tipos de pasto propios de la ganadería); si no, se deducen de `tipoPasto` */
+  parametros?: ParametrosPasto;
   estado: "ocupado" | "en_espera" | "en_descanso" | "listo";
   /** Último aforo */
   aforo: { kgMsHa: number; fecha: string; hojas: number | null } | null;
@@ -369,32 +414,43 @@ export type Estimacion = {
 
 const MAX_DIAS = 150;
 
+/** Pasado este punto la senescencia iguala al crecimiento. */
+const techoDe = (p: ParametrosPasto) => p.entrada * 1.7;
+
+/** Un día de crecimiento: el rebrote crece más lento cerca del techo (curva logística simple). */
+function crecerDia(p: ParametrosPasto, kg: number, fecha: string, ctx: ContextoClima, cal: number) {
+  const techo = techoDe(p);
+  const tasa = tasaCrecimiento(p, fecha, ctx, cal);
+  return Math.min(techo, kg + tasa * Math.max(0.1, 1 - Math.max(0, kg - p.entrada) / (techo - p.entrada)));
+}
+
+/** Hojas nuevas en un día: grados-día ÷ filocrono, frenado por la falta de agua (verano). */
+function hojasDia(p: ParametrosPasto, fecha: string, ctx: ContextoClima) {
+  const gd = temperaturaDia(fecha, ctx) - p.tBase;
+  return gd <= 0 ? 0 : (gd * Math.max(0.3, factorAgua(fecha, ctx))) / p.filocrono;
+}
+
 /** Suma el crecimiento diario entre dos fechas (exclusivo de `desde`, inclusivo de `hasta`). */
 function crecer(p: ParametrosPasto, base: number, desde: string, hasta: string, ctx: ContextoClima, cal: number) {
-  const techo = p.entrada * 1.7; // pasado este punto la senescencia iguala al crecimiento
   const n = Math.min(MAX_DIAS, Math.max(0, diasEntre(desde, hasta)));
   let kg = base;
   for (let i = 1; i <= n; i++) {
-    const tasa = tasaCrecimiento(p, sumarDias(desde, i), ctx, cal);
-    // El rebrote crece más lento cerca del techo (curva logística simple)
-    kg += tasa * Math.max(0.1, 1 - Math.max(0, kg - p.entrada) / (techo - p.entrada));
-    if (kg >= techo) return techo;
+    kg = crecerDia(p, kg, sumarDias(desde, i), ctx, cal);
+    if (kg >= techoDe(p)) return kg;
   }
   return kg;
 }
 
-/** Hojas nuevas entre dos fechas: grados-día ÷ filocrono, frenado por la falta de agua (verano). */
+/** Hojas nuevas entre dos fechas. */
 function hojasEntre(p: ParametrosPasto, desde: string, hasta: string, ctx: ContextoClima) {
-  const gd = temperaturaPorAltitud(ctx.altitudMsnm) - p.tBase;
-  if (gd <= 0) return 0;
   const n = Math.min(MAX_DIAS, Math.max(0, diasEntre(desde, hasta)));
   let hojas = 0;
-  for (let i = 1; i <= n; i++) hojas += (gd * Math.max(0.3, factorAgua(sumarDias(desde, i), ctx))) / p.filocrono;
+  for (let i = 1; i <= n; i++) hojas += hojasDia(p, sumarDias(desde, i), ctx);
   return hojas;
 }
 
 export function estimarPotrero(e: EntradaEstimacion, ctx: ContextoClima, hoy = hoyCR()): Estimacion {
-  const p = parametrosPasto(e.tipoPasto);
+  const p = e.parametros ?? parametrosPasto(e.tipoPasto);
   // Calibración: si se midió una tasa en los últimos 60 días, ajusta el modelo a esta finca
   let cal = 1;
   if (e.tasaMedida && diasEntre(e.tasaMedida.fecha, hoy) <= 60) {
@@ -404,7 +460,7 @@ export function estimarPotrero(e: EntradaEstimacion, ctx: ContextoClima, hoy = h
   const tasa = tasaCrecimiento(p, hoy, ctx, cal);
   const dph = diasPorHoja(p, ctx.altitudMsnm);
   const extra = {
-    factores: { agua: factorAgua(hoy, ctx), nitrogeno: factorNitrogeno(hoy, ctx), temperatura: factorTemperatura(p, temperaturaPorAltitud(ctx.altitudMsnm)) },
+    factores: { agua: factorAgua(hoy, ctx), nitrogeno: factorNitrogeno(hoy, ctx), temperatura: factorTemperatura(p, temperaturaDia(hoy, ctx)) },
     contexto: ctx,
   };
 
@@ -509,6 +565,88 @@ export function prioridad(estado: EntradaEstimacion["estado"], est: Estimacion):
 export function puntajePrioridad(estado: EntradaEstimacion["estado"], est: Estimacion) {
   if (estado === "ocupado" || estado === "en_espera") return -1;
   return madurez(est) ?? 0;
+}
+
+// ───────────── Predicción ─────────────
+
+/** Madurez desde la que un potrero está para pastorear, y desde la que se pasa. */
+export const MADUREZ_LISTO = 0.95;
+export const MADUREZ_PASADO = 1.35;
+/** Días hacia adelante que se proyecta cada potrero. */
+export const HORIZONTE_PREDICCION = 60;
+
+export type PuntoCurva = { fecha: string; kg: number; hojas: number | null; madurez: number | null };
+
+export type Prediccion = {
+  /** Fecha en que llega a su punto (hoy si ya llegó). null = no llega en el horizonte o no hay datos */
+  listoEl: string | null;
+  diasParaListo: number | null;
+  /** Fecha en que se pasa si no se pastorea (hoy si ya está pasado) */
+  pasaEl: string | null;
+  /** Salida prevista del ganado, si está ocupado */
+  salidaPrevista: string | null;
+  /** Fin del tiempo de espera de una aplicación, si está bloqueado */
+  libreEl: string | null;
+  /** Cobertura y hojas proyectadas día a día, empezando hoy */
+  curva: PuntoCurva[];
+  /** Hasta esta fecha la proyección usa el pronóstico del clima; después, la estacionalidad de la zona */
+  pronosticoHasta: string | null;
+};
+
+const madurezDe = (p: ParametrosPasto, kg: number, hojas: number | null) =>
+  Math.max((kg - p.residuo) / Math.max(1, p.entrada - p.residuo), hojas == null ? 0 : hojas / p.hojasObjetivo);
+
+/**
+ * Predicción de cada potrero, esté listo o no: proyecta la cobertura y las hojas día a día con el clima
+ * (pronóstico de 16 días y luego la estacionalidad) y dice cuándo estará en su punto y cuándo se pasará.
+ * Un potrero ocupado se proyecta bajando hasta el residuo en su salida prevista y rebrotando desde ahí;
+ * uno en espera no está listo antes de que se cumpla el tiempo de reingreso.
+ */
+export function predecir(
+  est: Estimacion,
+  e: { estado: EntradaEstimacion["estado"]; ocupadoDesde: string | null; diasOcupacionObjetivo: number; liberacion: string | null },
+  hoy = hoyCR(),
+  horizonte = HORIZONTE_PREDICCION,
+): Prediccion {
+  const libreEl = e.liberacion && e.liberacion > hoy ? e.liberacion : null;
+  const pronosticoHasta = est.contexto.meteo && est.contexto.meteo.hasta > hoy ? est.contexto.meteo.hasta : null;
+  if (est.cobertura == null) return { listoEl: null, diasParaListo: null, pasaEl: null, salidaPrevista: null, libreEl, curva: [], pronosticoHasta };
+  const p = est.parametros;
+  const ctx = est.contexto;
+  let salida: string | null = null;
+  if (e.estado === "ocupado" && e.ocupadoDesde) {
+    salida = sumarDias(e.ocupadoDesde, Math.max(1, e.diasOcupacionObjetivo));
+    // Sobreocupado: la proyección supone que sale mañana
+    if (salida <= hoy) salida = sumarDias(hoy, 1);
+  }
+  const diasHastaSalida = salida ? diasEntre(hoy, salida) : 0;
+  let kg = est.cobertura;
+  let hojas = salida ? null : est.hojas;
+  const curva: PuntoCurva[] = [];
+  let listoEl: string | null = null;
+  let pasaEl: string | null = null;
+  for (let i = 0; i <= horizonte; i++) {
+    const fecha = sumarDias(hoy, i);
+    let m: number | null = null;
+    if (salida && i < diasHastaSalida) {
+      // Con ganado adentro: baja hacia el residuo
+      if (i > 0) kg = est.cobertura - (est.cobertura - p.residuo) * (i / diasHastaSalida);
+    } else if (salida && i === diasHastaSalida) {
+      kg = Math.min(kg, p.residuo);
+      hojas = 0;
+      m = madurezDe(p, kg, hojas);
+    } else {
+      if (i > 0) {
+        kg = crecerDia(p, kg, fecha, ctx, est.calibracion);
+        if (hojas != null) hojas = Math.min(8, hojas + hojasDia(p, fecha, ctx));
+      }
+      m = madurezDe(p, kg, hojas);
+    }
+    curva.push({ fecha, kg: Math.round(kg), hojas: hojas == null ? null : Math.round(hojas * 10) / 10, madurez: m });
+    if (m != null && listoEl == null && m >= MADUREZ_LISTO && (!libreEl || fecha >= libreEl)) listoEl = fecha;
+    if (m != null && pasaEl == null && m >= MADUREZ_PASADO) pasaEl = fecha;
+  }
+  return { listoEl, diasParaListo: listoEl ? diasEntre(hoy, listoEl) : null, pasaEl, salidaPrevista: salida, libreEl, curva, pronosticoHasta };
 }
 
 // ───────────── Demanda ─────────────

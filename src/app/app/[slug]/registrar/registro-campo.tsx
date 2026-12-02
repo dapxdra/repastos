@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useRouter } from "next/navigation";
 import { Beef, Check, ChevronLeft, ChevronRight, CloudOff, CloudRain, CloudUpload, LogIn, Ruler, Trash2, TriangleAlert } from "lucide-react";
 import { fechaCortaCR, formatNum, hoyCR, sumarDias } from "@/lib/dominio";
-import { ESTADOS_SALIDA, kgDesdeAltura, parametrosPasto, type EstadoSalida } from "@/lib/forraje";
+import { ESTADOS_SALIDA, especiePorClave, kgDesdeAltura, parametrosPasto, type EstadoSalida } from "@/lib/forraje";
 
 export type DatosCampo = {
   generado: string;
@@ -16,6 +16,8 @@ export type DatosCampo = {
     modulo: { id: string; nombre: string; color: string } | null;
     tipoPasto: string | null;
     pasto: string;
+    /** Clave de la especie de referencia (tipos de pasto propios de la ganadería) */
+    pastoClave?: string;
     alturaEntrada: number;
     alturaSalida: number;
     hojasObjetivo: number;
@@ -316,7 +318,7 @@ type PotreroCampo = DatosCampo["potreros"][number];
 
 /** Estado del pasto según la altura, con los mismos umbrales de madurez que el modelo de forraje. */
 function lectura(p: PotreroCampo, cm: number, factor: number) {
-  const pp = parametrosPasto(p.tipoPasto);
+  const pp = p.pastoClave ? { ...especiePorClave(p.pastoClave) } : parametrosPasto(p.tipoPasto);
   const kg = kgDesdeAltura(pp, cm, factor);
   const m = (kg - pp.residuo) / Math.max(1, pp.entrada - pp.residuo);
   const texto = m >= 1.35 ? "Pasándose: pastorear ya o cortar" : m >= 0.95 ? "Listo para pastorear" : m >= 0.8 ? "Pronto" : "Rebrotando";

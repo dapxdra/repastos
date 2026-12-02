@@ -27,7 +27,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/orgs/[slug]/exp
   const orgId = fila.org.id;
   const de = (t: PgTable & { orgId: AnyPgColumn }) => db.select().from(t as PgTable).where(eq(t.orgId, orgId));
 
-  const [fincas, modulos, potreros, zonas, lotes, pastoreos, aforos, lluvias, productos, aplicaciones, eventos, plan, archivos, suelos, plagas, leche, pesajes, equipo] =
+  const [fincas, modulos, potreros, zonas, lotes, pastoreos, aforos, lluvias, productos, aplicaciones, eventos, plan, archivos, suelos, plagas, leche, pesajes, equipo, tiposPasto] =
     await Promise.all([
       de(schema.fincas),
       de(schema.modulos),
@@ -54,6 +54,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/orgs/[slug]/exp
         .select({ email: schema.membresias.email, rol: schema.membresias.rol, desde: schema.membresias.creadoEn })
         .from(schema.membresias)
         .where(eq(schema.membresias.orgId, orgId)),
+      de(schema.tiposPasto),
     ]);
 
   const { id, nombre, tipoProduccion, unidadArea, plan: planSuscripcion, estadoSuscripcion, creadoEn } = fila.org;
@@ -66,6 +67,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/orgs/[slug]/exp
       equipo,
       fincas,
       modulos,
+      tiposPasto,
       potreros,
       zonas,
       lotes,

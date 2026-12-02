@@ -61,7 +61,7 @@ export default async function Labores({ params }: PageProps<"/app/[slug]/labores
       />
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
         <div className="space-y-4">
-          <Card titulo="Tareas pendientes" icono={ListTodo}>
+          <Card titulo="Tareas pendientes" ayuda="Labores programadas que aún no se hacen" icono={ListTodo}>
             {pendientes.length === 0 ? (
               <p className="text-sm text-muted">No hay tareas pendientes.</p>
             ) : (
@@ -86,7 +86,7 @@ export default async function Labores({ params }: PageProps<"/app/[slug]/labores
             )}
           </Card>
 
-          <Card titulo="Historial" icono={ClipboardList}>
+          <Card titulo="Historial" ayuda="Labores registradas, de la más reciente a la más vieja" icono={ClipboardList}>
             {hechas.length === 0 ? (
               <Vacio icono={ClipboardList} titulo="Sin labores registradas" texto="Registra siembras, chapias o cosechas para llevar los días desde cada labor." />
             ) : (
@@ -130,7 +130,7 @@ export default async function Labores({ params }: PageProps<"/app/[slug]/labores
         </div>
 
         {esOperador && potreros.length > 0 && (
-          <Card titulo="Registrar labor" icono={Plus} className="self-start">
+          <Card titulo="Registrar labor" ayuda="Labor hecha o tarea pendiente en uno o varios potreros" icono={Plus} className="self-start">
             <ActionForm action={registrarEvento.bind(null, slug)}>
               <div className="grid grid-campos gap-3">
                 <Field label="Labor" name="tipo" className="col-span-full">

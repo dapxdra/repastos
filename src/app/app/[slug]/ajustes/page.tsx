@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { Building2, CreditCard, Download, Home, ShieldCheck, Users } from "lucide-react";
+import { Building2, CreditCard, Download, Home, Mountain, ShieldCheck, Users } from "lucide-react";
 import { db, schema } from "@/db";
 import { puede, requireOrg } from "@/lib/tenant";
 import { NOMBRE_UNIDAD, PROVINCIAS_CR, TIPOS_PRODUCCION, UNIDADES_AREA, fechaCR, formatArea, hoyCR, simboloUnidad } from "@/lib/dominio";
@@ -7,7 +7,7 @@ import { ESTADOS_SUSCRIPCION, PLANES, estadoEfectivo, suscripcionesActivas } fro
 import { Card, PageHeader } from "@/components/ui";
 import { ActionForm, BotonAccion, Field, Submit } from "@/components/forms";
 import { REGIMENES_LLUVIA, regimenSugerido } from "@/lib/forraje";
-import { actualizarFinca, actualizarOrganizacion, agregarMiembro, crearFinca, eliminarOrganizacion, quitarMiembro, salirDeGanaderia } from "../actions";
+import { actualizarFinca, actualizarOrganizacion, agregarMiembro, altitudFincaDesdeMapa, crearFinca, eliminarOrganizacion, quitarMiembro, salirDeGanaderia } from "../actions";
 
 export const metadata = { title: "Ajustes" };
 
@@ -34,7 +34,7 @@ export default async function Ajustes({ params }: PageProps<"/app/[slug]/ajustes
     <>
       <PageHeader titulo="Ajustes" descripcion="Datos de la ganadería, fincas y equipo de trabajo." />
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card titulo="Ganadería" icono={Building2}>
+        <Card titulo="Ganadería" ayuda="Nombre, tipo de producción y unidad de área que se usa en toda la app" icono={Building2}>
           <ActionForm action={actualizarOrganizacion.bind(null, slug)} className="space-y-4" version={`${org.nombre}|${org.tipoProduccion}|${org.unidadArea}`}>
             <fieldset disabled={!esAdmin} className="space-y-4">
               <Field label="Nombre" name="nombre" required><input className="input" defaultValue={org.nombre} /></Field>
@@ -51,7 +51,7 @@ export default async function Ajustes({ params }: PageProps<"/app/[slug]/ajustes
           </ActionForm>
         </Card>
 
-        <Card titulo="Fincas" icono={Home}>
+        <Card titulo="Fincas" ayuda="Fincas de la ganadería, con su altitud y régimen de lluvias" icono={Home}>
           <ul className="mb-4 divide-y divide-border text-sm">
             {fincas.length === 0 && <li className="py-2 text-muted">Aún no hay fincas.</li>}
             {fincas.map((f) => {
@@ -76,7 +76,7 @@ export default async function Ajustes({ params }: PageProps<"/app/[slug]/ajustes
                           <select className="input" defaultValue={f.provincia ?? ""}><option value="">—</option>{PROVINCIAS_CR.map((x) => <option key={x}>{x}</option>)}</select>
                         </Field>
                         <Field label="Cantón" name="canton"><input className="input" defaultValue={f.canton ?? ""} /></Field>
-                        <Field label="Altitud (msnm)" name="altitud" hint="Define la temperatura y el rebrote">
+                        <Field label="Altitud (msnm)" name="altitud" hint="Se calcula sola con los potreros del mapa si está vacía">
                           <input className="input" type="number" inputMode="numeric" min={0} max={3800} step={10} defaultValue={f.altitudMsnm ?? ""} placeholder="300" />
                         </Field>
                         <Field label="Régimen de lluvias" name="regimen">
@@ -87,6 +87,12 @@ export default async function Ajustes({ params }: PageProps<"/app/[slug]/ajustes
                         </Field>
                         <div className="col-span-2"><Submit>Guardar finca</Submit></div>
                       </ActionForm>
+                      <div className="mt-3 border-t border-border pt-3">
+                        <BotonAccion action={altitudFincaDesdeMapa.bind(null, slug, f.id)} className="btn-secondary w-full">
+                          <Mountain className="size-4" aria-hidden /> Calcular la altitud desde el mapa
+                        </BotonAccion>
+                        <p className="hint">Promedio de la altitud de sus potreros dibujados, medida en la zona de cada uno. El clima del día se descarga solo para el centro de la finca.</p>
+                      </div>
                     </details>
                   )}
                 </li>
@@ -116,7 +122,7 @@ export default async function Ajustes({ params }: PageProps<"/app/[slug]/ajustes
           )}
         </Card>
 
-        <Card titulo="Equipo" icono={Users} className="lg:col-span-2">
+        <Card titulo="Equipo" ayuda="Personas con acceso a esta ganadería y lo que puede hacer cada rol" icono={Users} className="lg:col-span-2">
           <ul className="mb-4 divide-y divide-border text-sm">
             {miembros.map((m) => (
               <li key={m.id} className="flex items-center justify-between gap-2 py-2.5">
@@ -144,7 +150,7 @@ export default async function Ajustes({ params }: PageProps<"/app/[slug]/ajustes
           </dl>
         </Card>
 
-        <Card titulo="Membresía" icono={CreditCard}>
+        <Card titulo="Membresía" ayuda="Plan de la ganadería y estado del pago" icono={CreditCard}>
           <dl className="grid grid-cols-2 gap-3 text-sm">
             <div><dt className="text-muted">Plan</dt><dd className="font-semibold">{plan.nombre}</dd></div>
             <div><dt className="text-muted">Estado</dt><dd className="font-semibold">{ESTADOS_SUSCRIPCION[estado]}</dd></div>
@@ -162,7 +168,7 @@ export default async function Ajustes({ params }: PageProps<"/app/[slug]/ajustes
           </p>
         </Card>
 
-        <Card titulo="Tus datos" icono={ShieldCheck}>
+        <Card titulo="Tus datos" ayuda="Descarga todo o sal de la ganadería" icono={ShieldCheck}>
           <div className="space-y-4 text-sm">
             {esAdmin && (
               <div>

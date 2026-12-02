@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ChevronsUpDown } from "lucide-react";
 import { accesoOrg } from "@/lib/tenant";
 import { NoEncontrado } from "@/components/no-encontrado";
-import { PASTOS_CR, TIPOS_PRODUCCION } from "@/lib/dominio";
+import { TIPOS_PRODUCCION } from "@/lib/dominio";
 import { BottomNav, Sidebar, SignOutButton } from "@/components/nav";
 import { Logo } from "@/components/logo";
 import { CargandoPagina } from "@/components/ui";
@@ -59,7 +59,6 @@ async function Shell({ params, children }: { params: Promise<{ slug: string }>; 
       </div>
       <BottomNav slug={slug} />
       <RegistrarServiceWorker />
-      <datalist id="pastos-cr">{PASTOS_CR.map((x) => <option key={x} value={x} />)}</datalist>
     </div>
   );
 }

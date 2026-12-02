@@ -78,7 +78,7 @@ export default async function Plagas({ params }: PageProps<"/app/[slug]/plagas">
             )}
           </Card>
 
-          <Card titulo="Monitoreos" icono={Bug}>
+          <Card titulo="Monitoreos" ayuda="Conteos de plagas por potrero con su nivel de daño" icono={Bug}>
             {monitoreos.length === 0 ? (
               <Vacio icono={Bug} titulo="Sin monitoreos" texto="Revisa los potreros al inicio de las lluvias, cuando aparece el salivazo." />
             ) : (
@@ -114,7 +114,7 @@ export default async function Plagas({ params }: PageProps<"/app/[slug]/plagas">
 
         <div className="space-y-4">
           {esOperador && potreros.length > 0 && (
-            <Card titulo="Registrar monitoreo" icono={Plus}>
+            <Card titulo="Registrar monitoreo" ayuda="Conteo de una plaga en un potrero" icono={Plus}>
               <ActionForm action={registrarMonitoreo.bind(null, slug)} className="space-y-3">
                 <Field label="Potrero" name="potreroId">
                   <select className="input">{potreros.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}</select>
@@ -140,7 +140,7 @@ export default async function Plagas({ params }: PageProps<"/app/[slug]/plagas">
             </Card>
           )}
 
-          <Card titulo="Cómo muestrear" icono={Info}>
+          <Card titulo="Cómo muestrear" ayuda="Cómo tomar una muestra de suelo que represente bien los potreros" icono={Info}>
             <ul className="space-y-3 text-sm">
               {(Object.keys(PLAGAS) as Plaga[])
                 .filter((k) => PLAGAS[k].accion != null)

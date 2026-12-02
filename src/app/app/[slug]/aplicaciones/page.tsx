@@ -68,7 +68,7 @@ export default async function Aplicaciones({ params }: PageProps<"/app/[slug]/ap
 
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
         <div className="space-y-4">
-          <Card titulo="Potreros en tiempo de espera" icono={Hourglass}>
+          <Card titulo="Potreros en tiempo de espera" ayuda="Potreros bloqueados para el ganado hasta que termine el reingreso del producto aplicado" icono={Hourglass}>
             {enEspera.length === 0 ? (
               <p className="text-sm text-muted">Ningún potrero tiene restricciones de reingreso.</p>
             ) : (
@@ -86,7 +86,7 @@ export default async function Aplicaciones({ params }: PageProps<"/app/[slug]/ap
             )}
           </Card>
 
-          <Card titulo="Registro de aplicaciones" icono={Sprout}>
+          <Card titulo="Registro de aplicaciones" ayuda="Todas las aplicaciones por jornada, con productos, potreros y costos" icono={Sprout}>
             {grupos.length === 0 ? (
               <Vacio icono={Sprout} titulo="Sin aplicaciones registradas" texto="Registra la primera con el formulario." />
             ) : (
@@ -131,7 +131,7 @@ export default async function Aplicaciones({ params }: PageProps<"/app/[slug]/ap
         </div>
 
         {puede(rol, "operador") && (
-          <Card titulo="Registrar aplicación" icono={Sprout} className="h-fit lg:sticky lg:top-8">
+          <Card titulo="Registrar aplicación" ayuda="La misma aplicación en varios potreros: calcula cantidades, costo y tiempo de espera" icono={Sprout} className="h-fit lg:sticky lg:top-8">
             {productos.length === 0 || potreros.length === 0 ? (
               <p className="text-sm text-muted">
                 Necesitas al menos un potrero y un producto. <Link href={`/app/${slug}/insumos`} className="text-primary underline">Ir a insumos</Link>

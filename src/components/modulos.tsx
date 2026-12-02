@@ -43,3 +43,24 @@ export function MarcarGrupo({ grupo, etiqueta }: { grupo: string; etiqueta: stri
     />
   );
 }
+
+/**
+ * Botón que abre la comparativa (o el mapa) con los potreros marcados en el formulario donde está.
+ * Las casillas son name="potreroIds"; sin ninguna marcada, avisa.
+ */
+export function AbrirMarcados({ base, destino, children, className = "btn-secondary", tip }: { base: string; destino: "comparar" | "mapa"; children: React.ReactNode; className?: string; tip?: string }) {
+  return (
+    <button
+      type="button"
+      className={className}
+      data-tip={tip}
+      onClick={(e) => {
+        const ids = [...(e.currentTarget.form?.querySelectorAll<HTMLInputElement>('input[name="potreroIds"]:checked') ?? [])].map((x) => x.value);
+        if (!ids.length) return alert("Marca al menos un potrero en la lista.");
+        window.location.assign(destino === "comparar" ? `${base}/comparar?ids=${ids.slice(0, 8).join(",")}` : `${base}/mapa?sel=${ids.join(",")}`);
+      }}
+    >
+      {children}
+    </button>
+  );
+}

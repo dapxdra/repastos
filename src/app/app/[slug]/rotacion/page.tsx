@@ -19,7 +19,7 @@ import {
 } from "@/lib/dominio";
 import { Card, EstadoBadge, ModuloChip, PageHeader, Tabla, Vacio } from "@/components/ui";
 import { ActionForm, Field, Submit } from "@/components/forms";
-import { CONSUMO_PCT_PV, ESTADOS_SALIDA, PRIORIDADES, parametrosPasto, type EstadoSalida } from "@/lib/forraje";
+import { CONSUMO_PCT_PV, ESTADOS_SALIDA, PRIORIDADES, type EstadoSalida } from "@/lib/forraje";
 import { actualizarLote, crearLote, moverLote, sacarLote } from "../actions";
 
 export const metadata = { title: "Rotación" };
@@ -98,7 +98,7 @@ export default async function Rotacion({ params }: PageProps<"/app/[slug]/rotaci
 
       <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
         <div className="space-y-4">
-          <Card titulo="Lotes" icono={Beef}>
+          <Card titulo="Lotes" ayuda="Grupos de animales que rotan entre potreros" icono={Beef}>
             {lotes.length === 0 ? (
               <Vacio icono={Beef} titulo="Sin lotes" texto="Crea tu primer lote de animales para empezar a rotar." />
             ) : (
@@ -195,7 +195,7 @@ export default async function Rotacion({ params }: PageProps<"/app/[slug]/rotaci
                             <Field
                               label="Altura que quedó (cm)"
                               name="alturaSalida"
-                              hint={`Opcional. Objetivo para ${parametrosPasto(p.tipoPasto).label}: ${parametrosPasto(p.tipoPasto).alturaSalida} cm`}
+                              hint={`Opcional. Objetivo para ${p.est.parametros.label}: ${p.est.parametros.alturaSalida} cm`}
                             >
                               <input className="input" type="number" inputMode="decimal" min={0} max={300} step="any" />
                             </Field>
@@ -237,7 +237,7 @@ export default async function Rotacion({ params }: PageProps<"/app/[slug]/rotaci
             )}
           </Card>
 
-          <Card titulo="Historial de movimientos" icono={History}>
+          <Card titulo="Historial de movimientos" ayuda="Entradas y salidas de los lotes en los potreros" icono={History}>
             {historial.length === 0 ? (
               <p className="text-sm text-muted">Aún no hay movimientos.</p>
             ) : (
@@ -264,7 +264,7 @@ export default async function Rotacion({ params }: PageProps<"/app/[slug]/rotaci
 
         <div className="space-y-4">
           {esOperador && lotes.length > 0 && potreros.length > 0 && (
-            <Card titulo="Mover lote" icono={MoveRight}>
+            <Card titulo="Mover lote" ayuda="Saca el lote de un potrero y lo mete en otro. Los potreros en espera por una aplicación no aparecen" icono={MoveRight}>
               <ActionForm action={moverLote.bind(null, slug)}>
                 <Field label="Lote" name="loteId" required>
                   <select className="input">
@@ -292,7 +292,7 @@ export default async function Rotacion({ params }: PageProps<"/app/[slug]/rotaci
           )}
 
           {esAdmin && fincas.length > 0 && (
-            <Card titulo="Nuevo lote" icono={Plus}>
+            <Card titulo="Nuevo lote" ayuda="Grupo de animales con su categoría, peso y suplemento" icono={Plus}>
               <ActionForm action={crearLote.bind(null, slug)}>
                 <Field label="Nombre" name="nombre" required>
                   <input className="input" placeholder="Ej. Vacas de ordeño A" />

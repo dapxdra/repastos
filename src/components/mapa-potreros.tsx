@@ -3,13 +3,31 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { Map as MLMap, Marker, GeoJSONSource } from "maplibre-gl";
+import type { Map as MLMap, Marker, GeoJSONSource, FilterSpecification } from "maplibre-gl";
 import type { TerraDraw } from "terra-draw";
 import turfArea from "@turf/area";
-import { PenLine, X, Undo2, Layers, ArrowRight, Check, FileUp, CheckCircle2, Trees, Trash2, Paintbrush } from "lucide-react";
-import { ESTADOS, TIPOS_ZONA, TIPOS_ZONA_IDS, formatArea, formatNum, plural, type EstadoPotrero, type TipoZona, type UnidadArea } from "@/lib/dominio";
+import {
+  PenLine,
+  X,
+  Undo2,
+  Layers,
+  ArrowRight,
+  Check,
+  FileUp,
+  CheckCircle2,
+  Trees,
+  Trash2,
+  Paintbrush,
+  SquareDashedMousePointer,
+  VectorSquare,
+  GitCompareArrows,
+  Mountain,
+  CalendarCheck,
+} from "lucide-react";
+import { ESTADOS, TIPOS_ZONA, TIPOS_ZONA_IDS, fechaCortaCR, formatArea, formatNum, plural, type EstadoPotrero, type TipoZona, type UnidadArea } from "@/lib/dominio";
 import { ActionForm, BotonAccion, Field, Submit } from "@/components/forms";
 import { ModuloChip } from "@/components/ui";
+import { SelectorPasto, type OpcionPasto } from "@/components/selector-pasto";
 import type { Resultado } from "@/lib/acciones";
 import { ErrorMapa, FORMATOS_MAPA, leerArchivoMapa, type PoligonoImportado } from "@/lib/importar-mapa";
 import { PanelImportar, filasIniciales, formaFila, type FilaImport } from "@/components/panel-importar";
@@ -37,6 +55,13 @@ export type PotreroMapa = {
   prioridad: Prioridad;
   /** Cobertura estimada hoy (kg MS/ha) */
   cobertura: number | null;
+  /** Altitud propia (msnm), calculada de la zona del mapa */
+  altitudMsnm: number | null;
+  diasDescanso: number;
+  diasOcupacion: number;
+  /** Predicción: cuándo estará en su punto y cuándo se pasa (YYYY-MM-DD) */
+  listoEl: string | null;
+  pasaEl: string | null;
 };
 
 /** Área no pastoreable (bosque, camino, agua, instalaciones…) */
@@ -78,7 +103,23 @@ type Props = {
   asignarInicial?: boolean;
   alto?: string;
   colorInicial?: ColorPor;
+  /** Lista de tipos de pasto y cómo agregar uno nuevo */
+  tiposPasto: OpcionPasto[];
+  guardarTipoPasto?: (payload: string) => Promise<Resultado>;
+  /** Cambios a varios potreros seleccionados: JSON { ids, tipoPasto?, moduloId?, diasDescanso?, diasOcupacion? } */
+  editarPotreros?: (payload: string) => Promise<Resultado>;
+  /** Abre el mapa con estos potreros seleccionados */
+  seleccionInicial?: string[];
+  hoy: string;
 };
+
+/** Texto corto de la predicción de un potrero. */
+function textoPrediccion(p: Pick<PotreroMapa, "listoEl" | "pasaEl">, hoy: string) {
+  if (p.pasaEl && p.pasaEl <= hoy) return "Pasándose: pastorear ya o cortar";
+  if (p.listoEl === hoy) return `Listo hoy${p.pasaEl ? ` · se pasa el ${fechaCortaCR(p.pasaEl)}` : ""}`;
+  if (p.listoEl) return `Listo el ${fechaCortaCR(p.listoEl)}${p.pasaEl ? ` · se pasa el ${fechaCortaCR(p.pasaEl)}` : ""}`;
+  return "Sin fecha: registra un aforo o un pastoreo";
+}
 
 const TILES =
   process.env.NEXT_PUBLIC_SATELLITE_TILES ??
@@ -133,6 +174,11 @@ export function MapaPotreros({
   asignarModulos,
   asignarInicial = false,
   alto = "h-[calc(100dvh-14rem)] lg:h-[calc(100dvh-11rem)]",
+  tiposPasto,
+  guardarTipoPasto,
+  editarPotreros,
+  seleccionInicial = [],
+  hoy,
 }: Props) {
   const router = useRouter();
   const contenedor = useRef<HTMLDivElement>(null);
@@ -193,7 +239,55 @@ export function MapaPotreros({
     [moduloDe],
   );
 
+  // ── Selección múltiple: «Seleccionar varios», Shift/Ctrl + clic o Shift + arrastrar un rectángulo ──
+  const [seleccionados, setSeleccionados] = useState<string[]>(seleccionInicial);
+  const [modoMulti, setModoMulti] = useState(seleccionInicial.length > 0);
+  const multiActivo = modoMulti || seleccionados.length > 0;
+  const multiRef = useRef(multiActivo);
+  const seleccionRef = useRef(seleccion);
+  useEffect(() => {
+    multiRef.current = multiActivo;
+    seleccionRef.current = seleccion;
+  }, [multiActivo, seleccion]);
+  const alternar = useCallback((id: string) => {
+    setSeleccionados((s) => {
+      // Al empezar con Shift + clic, el potrero que estaba abierto entra a la selección
+      const base = s.length === 0 && seleccionRef.current && seleccionRef.current !== id ? [seleccionRef.current] : s;
+      return base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+    });
+    setModoMulti(true);
+    setSeleccion(null);
+    setZonaSel(null);
+  }, []);
+  const sumarIds = useCallback((ids: string[]) => {
+    setSeleccionados((s) => [...new Set([...s, ...ids])]);
+    setModoMulti(true);
+    setSeleccion(null);
+    setZonaSel(null);
+  }, []);
+  const alternarRef = useRef(alternar);
+  const sumarRef = useRef(sumarIds);
+  useEffect(() => {
+    alternarRef.current = alternar;
+    sumarRef.current = sumarIds;
+  }, [alternar, sumarIds]);
+  const salirMulti = useCallback(() => {
+    setSeleccionados([]);
+    setModoMulti(false);
+  }, []);
+  // Cambios masivos sobre la selección («__igual» = no cambiar)
+  const [masPasto, setMasPasto] = useState("__igual");
+  const [masModulo, setMasModulo] = useState("__igual");
+  const [masDescanso, setMasDescanso] = useState("");
+  const [masOcupacion, setMasOcupacion] = useState("");
+  const [guardandoMas, setGuardandoMas] = useState(false);
+
+  // ── Edición del límite punto a punto (arrastrar vértices) ──
+  const [editando, setEditando] = useState(false);
+  const edicionId = useRef<string | null>(null);
+
   const conGeo = useMemo(() => potreros.filter((p) => p.geometria), [potreros]);
+  const existentesImport = useMemo(() => potreros.map((p) => ({ id: p.id, nombre: p.nombre, geometria: p.geometria, areaHa: p.areaHa })), [potreros]);
   const sinGeo = useMemo(() => potreros.filter((p) => !p.geometria), [potreros]);
   const sel = potreros.find((p) => p.id === seleccion) ?? null;
   const zSel = zonas.find((z) => z.id === zonaSel) ?? null;
@@ -297,6 +391,39 @@ export function MapaPotreros({
     } else setAviso({ tono: "error", texto: r?.error ?? "No se pudo guardar. Intenta de nuevo." });
   }
 
+  async function guardarMasivo() {
+    if (!editarPotreros || !seleccionados.length) return;
+    const cambios: Record<string, unknown> = { ids: seleccionados };
+    if (masPasto !== "__igual") cambios.tipoPasto = masPasto || null;
+    if (masModulo !== "__igual") cambios.moduloId = masModulo || null;
+    if (masDescanso.trim()) cambios.diasDescanso = Number(masDescanso);
+    if (masOcupacion.trim()) cambios.diasOcupacion = Number(masOcupacion);
+    if (Object.keys(cambios).length === 1) return setAviso({ tono: "error", texto: "Elige qué cambiar: tipo de pasto, módulo o días." });
+    setGuardandoMas(true);
+    const r = await editarPotreros(JSON.stringify(cambios));
+    setGuardandoMas(false);
+    if (r?.ok) {
+      setAviso({ tono: "ok", texto: r.mensaje ?? "Guardado" });
+      setMasPasto("__igual");
+      setMasModulo("__igual");
+      setMasDescanso("");
+      setMasOcupacion("");
+      router.refresh();
+    } else setAviso({ tono: "error", texto: r?.error ?? "No se pudo guardar." });
+  }
+
+  // Esc sale de la selección múltiple
+  useEffect(() => {
+    if (!multiActivo) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
+      if (e.key === "Escape") salirMulti();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [multiActivo, salirMulti]);
+
   // Atajos: 1–9 eligen módulo, 0 = sin módulo, Ctrl+Z deshace, Esc sale.
   useEffect(() => {
     if (!asignando) return;
@@ -327,7 +454,7 @@ export function MapaPotreros({
     let cancelado = false;
     (async () => {
       const maplibregl = await import("maplibre-gl");
-      const { TerraDraw, TerraDrawPolygonMode, TerraDrawLineStringMode } = await import("terra-draw");
+      const { TerraDraw, TerraDrawPolygonMode, TerraDrawLineStringMode, TerraDrawSelectMode } = await import("terra-draw");
       const { TerraDrawMapLibreGLAdapter } = await import("terra-draw-maplibre-gl-adapter");
       if (cancelado || !contenedor.current) return;
       // Worker servido desde public/ (lo copia scripts/copiar-worker-mapa.mjs en dev/build)
@@ -417,7 +544,8 @@ export function MapaPotreros({
         });
         // Un toque elige el área no pastoreable si cae sobre ella; si no, el potrero de abajo
         map.on("click", (e) => {
-          if (draw.current?.getMode() === "polygon" || draw.current?.getMode() === "linestring" || importando.current) return;
+          const modo = draw.current?.getMode();
+          if (modo === "polygon" || modo === "linestring" || modo === "select" || importando.current) return;
           // Asignando módulos: el toque pinta el potrero (aunque tenga un bosque o camino encima)
           if (asignandoRef.current) {
             const id = map.queryRenderedFeatures(e.point, { layers: ["potreros-fill"] })[0]?.properties?.id as string | undefined;
@@ -427,6 +555,12 @@ export function MapaPotreros({
           const fs = map.queryRenderedFeatures(e.point, { layers: ["zonas-fill", "potreros-fill"] });
           const z = fs.find((x) => x.layer.id === "zonas-fill")?.properties?.id as string | undefined;
           const p = fs.find((x) => x.layer.id === "potreros-fill")?.properties?.id as string | undefined;
+          // Selección múltiple: con el modo activo, o con Shift / Ctrl / Cmd + clic
+          const oe = e.originalEvent as MouseEvent;
+          if (multiRef.current || oe.shiftKey || oe.ctrlKey || oe.metaKey) {
+            if (p) alternarRef.current(p);
+            return;
+          }
           if (z) {
             setZonaSel(z);
             setSeleccion(null);
@@ -440,6 +574,51 @@ export function MapaPotreros({
           map.on("mouseleave", capa, () => (map.getCanvas().style.cursor = ""));
         }
 
+        // Shift + arrastrar: rectángulo que selecciona todos los potreros que toca (reemplaza el zoom con caja)
+        map.boxZoom.disable();
+        const lienzo = map.getCanvasContainer();
+        const punto = (ev: MouseEvent) => {
+          const r = lienzo.getBoundingClientRect();
+          return new maplibregl.Point(ev.clientX - r.left - lienzo.clientLeft, ev.clientY - r.top - lienzo.clientTop);
+        };
+        lienzo.addEventListener(
+          "mousedown",
+          (ev) => {
+            if (!ev.shiftKey || ev.button !== 0 || asignandoRef.current || importando.current || draw.current?.getMode() !== "static") return;
+            ev.preventDefault();
+            map.dragPan.disable();
+            const inicio = punto(ev);
+            let caja: HTMLDivElement | null = null;
+            const mover = (m: MouseEvent) => {
+              const p = punto(m);
+              if (!caja) {
+                caja = document.createElement("div");
+                caja.className = "caja-seleccion";
+                lienzo.appendChild(caja);
+              }
+              const [x0, x1, y0, y1] = [Math.min(inicio.x, p.x), Math.max(inicio.x, p.x), Math.min(inicio.y, p.y), Math.max(inicio.y, p.y)];
+              caja.style.transform = `translate(${x0}px, ${y0}px)`;
+              caja.style.width = `${x1 - x0}px`;
+              caja.style.height = `${y1 - y0}px`;
+            };
+            const soltar = (u: MouseEvent) => {
+              document.removeEventListener("mousemove", mover);
+              document.removeEventListener("mouseup", soltar);
+              map.dragPan.enable();
+              if (!caja) return;
+              (caja as HTMLDivElement).remove();
+              const ids = map
+                .queryRenderedFeatures([inicio, punto(u)], { layers: ["potreros-fill"] })
+                .map((f) => f.properties?.id as string | undefined)
+                .filter((x): x is string => !!x);
+              if (ids.length) sumarRef.current([...new Set(ids)]);
+            };
+            document.addEventListener("mousemove", mover);
+            document.addEventListener("mouseup", soltar);
+          },
+          true,
+        );
+
         const td = new TerraDraw({
           adapter: new TerraDrawMapLibreGLAdapter({ map }),
           modes: [
@@ -449,10 +628,45 @@ export function MapaPotreros({
             new TerraDrawLineStringMode({
               styles: { lineStringColor: "#ffd166", lineStringWidth: 3, closingPointColor: "#ffffff", coordinatePointColor: "#ffd166" },
             }),
+            // Editar un límite existente: arrastrar vértices, agregar en los puntos medios, quitar con clic derecho
+            new TerraDrawSelectMode({
+              allowManualDeselection: false,
+              keyEvents: { deselect: null, delete: null, rotate: null, scale: null },
+              flags: {
+                polygon: {
+                  feature: {
+                    draggable: false,
+                    selfIntersectable: false,
+                    coordinates: { draggable: true, midpoints: true, deletable: true },
+                  },
+                },
+              },
+              styles: {
+                selectedPolygonColor: "#ffd166",
+                selectedPolygonFillOpacity: 0.25,
+                selectedPolygonOutlineColor: "#ffd166",
+                selectedPolygonOutlineWidth: 3,
+                selectionPointColor: "#ffffff",
+                selectionPointOutlineColor: "#8a5f17",
+                selectionPointWidth: 6,
+                selectionPointOutlineWidth: 2,
+                midPointColor: "#ffd166",
+                midPointOutlineColor: "#ffffff",
+                midPointWidth: 4,
+              },
+            }),
           ],
         });
         td.start();
-        td.on("finish", (id) => {
+        // Mientras se editan los vértices, el área se recalcula en cada movimiento
+        td.on("change", (ids) => {
+          const fid = edicionId.current;
+          if (td.getMode() !== "select" || !fid || !ids.includes(fid)) return;
+          const f = td.getSnapshotFeature(fid);
+          if (f?.geometry.type === "Polygon") setTrazo(f.geometry as Poligono);
+        });
+        td.on("finish", (id, ctx) => {
+          if (ctx?.mode === "select") return;
           const f = td.getSnapshotFeature(id);
           if (f?.geometry.type === "Polygon") {
             setEje(null);
@@ -533,12 +747,21 @@ export function MapaPotreros({
     map.setPaintProperty("potreros-fill", "fill-opacity", ["case", ["boolean", ["feature-state", "sel"], false], sel, normal]);
   }, [listo, colorPor]);
 
-  // Resalta el potrero seleccionado.
+  // Resalta el potrero abierto y los de la selección múltiple.
   useEffect(() => {
     const map = mapa.current;
     if (!listo || !map) return;
-    conGeo.forEach((p) => map.setFeatureState({ source: "potreros", id: p.id }, { sel: p.id === seleccion }));
-  }, [listo, seleccion, conGeo]);
+    const marcados = new Set(seleccionados);
+    conGeo.forEach((p) => map.setFeatureState({ source: "potreros", id: p.id }, { sel: p.id === seleccion || marcados.has(p.id) }));
+  }, [listo, seleccion, seleccionados, conGeo]);
+
+  /** Oculta (o vuelve a mostrar) el polígono guardado mientras se edita su copia. */
+  const ocultarOriginal = useCallback((id: string | null) => {
+    const map = mapa.current;
+    if (!map) return;
+    const filtro = id ? (["!=", ["get", "id"], id] as FilterSpecification) : null;
+    for (const capa of ["potreros-fill", "potreros-line", "zonas-fill", "zonas-line"]) map.setFilter(capa, filtro);
+  }, []);
 
   const fijarAncho = useCallback((txt: string, linea: number[][] | null) => {
     setAncho(txt);
@@ -552,6 +775,9 @@ export function MapaPotreros({
     (modo: "nuevo" | string, f: "area" | "linea" = "area", anchoInicial?: number) => {
       draw.current?.clear();
       draw.current?.setMode(f === "linea" ? "linestring" : "polygon");
+      edicionId.current = null;
+      setEditando(false);
+      ocultarOriginal(null);
       setTrazo(null);
       setEje(null);
       setForma(f);
@@ -563,17 +789,51 @@ export function MapaPotreros({
         setTipoTrazo(f === "linea" ? "zona" : "potrero");
       }
     },
-    [fijarAncho],
+    [fijarAncho, ocultarOriginal],
   );
 
   const cancelarDibujo = useCallback(() => {
     draw.current?.clear();
     draw.current?.setMode("static");
+    edicionId.current = null;
+    setEditando(false);
+    ocultarOriginal(null);
     setTrazo(null);
     setEje(null);
     setForma("area");
     setDibujando(null);
-  }, []);
+  }, [ocultarOriginal]);
+
+  /** Edita el límite guardado de un potrero o área: sus vértices se arrastran y el área se recalcula en vivo. */
+  const empezarEdicion = useCallback(
+    (id: string, g: Poligono) => {
+      const td = draw.current;
+      if (!td) return;
+      td.clear();
+      td.setMode("static");
+      const fid = crypto.randomUUID();
+      // Solo el anillo exterior (los huecos se conservan al redibujar, no al editar punto a punto), con 9 decimales
+      // (≈ 0,1 mm): Terra Draw rechaza coordenadas con más precisión, y las importadas o calculadas suelen traer 15
+      const r9 = (x: number) => Math.round(x * 1e9) / 1e9;
+      const anillo = g.coordinates[0].map((c) => [r9(c[0]), r9(c[1])]).filter((c, i, a) => i === 0 || c[0] !== a[i - 1][0] || c[1] !== a[i - 1][1]);
+      const r = td.addFeatures([{ id: fid, type: "Feature", geometry: { type: "Polygon", coordinates: [anillo] }, properties: { mode: "polygon" } }]);
+      if (!r[0]?.valid) {
+        setAviso({ tono: "error", texto: "Este límite no se puede editar punto a punto (se cruza consigo mismo o tiene puntos repetidos). Usa «Redibujar»." });
+        return;
+      }
+      td.setMode("select");
+      td.selectFeature(fid);
+      edicionId.current = fid;
+      ocultarOriginal(id);
+      setEje(null);
+      setForma("area");
+      setTrazo({ type: "Polygon", coordinates: [anillo] });
+      setDibujando(id);
+      setEditando(true);
+      setAviso(null);
+    },
+    [ocultarOriginal],
+  );
 
   useEffect(() => {
     const map = mapa.current;
@@ -585,6 +845,8 @@ export function MapaPotreros({
   }, [listo, eje, trazo]);
 
   const areaTrazoHa = trazo ? turfArea({ type: "Feature", geometry: trazo, properties: {} }) / 10_000 : null;
+  /** Área guardada del potrero o área que se está editando (para mostrar cuánto cambia) */
+  const areaAntesHa = dibujando && dibujando !== "nuevo" ? (potreros.find((p) => p.id === dibujando)?.areaHa ?? zonas.find((z) => z.id === dibujando)?.areaHa ?? null) : null;
 
   async function guardarLimite(id: string) {
     if (!trazo) return;
@@ -645,7 +907,7 @@ export function MapaPotreros({
     setLeyendo(true);
     try {
       const r = await leerArchivoMapa(file);
-      setFilas(filasIniciales(r.poligonos, potreros));
+      setFilas(filasIniciales(r.poligonos, existentesImport));
       setLectura({ archivo: file.name, ...r });
     } catch (e) {
       setAviso({ tono: "error", texto: e instanceof ErrorMapa ? e.message : "No se pudo leer el archivo. Verifica que no esté dañado." });
@@ -699,6 +961,13 @@ export function MapaPotreros({
                   role="radio"
                   aria-checked={colorPor === m}
                   onClick={() => setColorPor(m)}
+                  data-tip={
+                    m === "estado"
+                      ? "Colorea por estado: listo, en descanso, en espera por una aplicación u ocupado"
+                      : m === "prioridad"
+                        ? "Colorea por prioridad de pastoreo según el aforo automático (clima, aforos y pastoreos)"
+                        : "Colorea por módulo de pastoreo (hato)"
+                  }
                   className={`min-h-8 rounded-md px-3 ${colorPor === m ? "bg-primary text-on-primary" : "hover:bg-surface-2"}`}
                 >
                   {m === "estado" ? "Estado" : m === "prioridad" ? "Prioridad" : "Módulo"}
@@ -736,9 +1005,9 @@ export function MapaPotreros({
           </div>
         </div>
 
-        {/* Barra de dibujo */}
-        {editable && (
-          <div className={`absolute left-3 top-3 flex flex-wrap gap-2 ${asignando ? "right-14" : ""}`}>
+        {/* Barra de dibujo y selección */}
+        {(editable || !asignando) && (
+          <div className={`absolute left-3 top-3 flex flex-wrap gap-2 ${asignando ? "right-14" : "right-14"}`}>
             {asignando ? (
               <div className="w-full rounded-xl bg-surface/95 p-2 shadow-lg backdrop-blur" data-testid="pincel">
                 <div className="flex items-center gap-2 pb-2 pl-1 text-xs">
@@ -783,26 +1052,62 @@ export function MapaPotreros({
               </div>
             ) : lectura ? null : !dibujando ? (
               <>
-                <button type="button" className="btn shadow-lg" onClick={() => empezarDibujo("nuevo")} disabled={!listo || fincas.length === 0}>
-                  <PenLine className="size-4" aria-hidden />
-                  Dibujar
-                </button>
-                {puedeAsignar && conGeo.length > 0 && (
-                  <button type="button" className="btn-secondary shadow-lg" onClick={entrarAsignar} disabled={!listo}>
+                {editable && (
+                  <button
+                    type="button"
+                    className="btn shadow-lg"
+                    onClick={() => {
+                      salirMulti();
+                      empezarDibujo("nuevo");
+                    }}
+                    disabled={!listo || fincas.length === 0}
+                    data-tip="Traza un potrero nuevo, un bosque o un camino tocando sus esquinas en el mapa"
+                  >
+                    <PenLine className="size-4" aria-hidden />
+                    Dibujar
+                  </button>
+                )}
+                {conGeo.length > 0 && (
+                  <button
+                    type="button"
+                    className={`shadow-lg ${multiActivo ? "btn" : "btn-secondary"}`}
+                    onClick={() => (multiActivo ? salirMulti() : (setModoMulti(true), setSeleccion(null), setZonaSel(null)))}
+                    aria-pressed={multiActivo}
+                    disabled={!listo}
+                    data-tip={
+                      multiActivo
+                        ? "Terminar la selección múltiple (Esc)"
+                        : "Toca varios potreros para cambiarles el pasto, el módulo o los días a la vez, o para compararlos. Atajos: Shift o Ctrl + clic, y Shift + arrastrar para seleccionar con un rectángulo"
+                    }
+                  >
+                    <SquareDashedMousePointer className="size-4" aria-hidden />
+                    {multiActivo ? `Seleccionados: ${seleccionados.length}` : "Seleccionar varios"}
+                  </button>
+                )}
+                {editable && puedeAsignar && conGeo.length > 0 && !multiActivo && (
+                  <button
+                    type="button"
+                    className="btn-secondary shadow-lg"
+                    onClick={entrarAsignar}
+                    disabled={!listo}
+                    data-tip="Elige un módulo y pinta los potreros tocándolos en el mapa"
+                  >
                     <Paintbrush className="size-4" aria-hidden />
                     Asignar módulos
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn-secondary shadow-lg"
-                  onClick={() => inputArchivo.current?.click()}
-                  disabled={!listo || fincas.length === 0 || leyendo}
-                  title="KML, KMZ, GeoJSON, Shapefile (.zip) o GPX"
-                >
-                  <FileUp className="size-4" aria-hidden />
-                  {leyendo ? "Leyendo…" : "Importar archivo"}
-                </button>
+                {editable && !multiActivo && (
+                  <button
+                    type="button"
+                    className="btn-secondary shadow-lg"
+                    onClick={() => inputArchivo.current?.click()}
+                    disabled={!listo || fincas.length === 0 || leyendo}
+                    data-tip="KML, KMZ, GeoJSON, Shapefile (.zip) o GPX. Si ya tienes potreros, el archivo se acomoda encima: actualiza límites, detecta divisiones y uniones y conserva el historial"
+                  >
+                    <FileUp className="size-4" aria-hidden />
+                    {leyendo ? "Leyendo…" : "Importar archivo"}
+                  </button>
+                )}
                 <input
                   ref={inputArchivo}
                   type="file"
@@ -814,6 +1119,29 @@ export function MapaPotreros({
                   onChange={(e) => abrirArchivo(e.target.files?.[0])}
                 />
               </>
+            ) : editando ? (
+              <div className="flex w-full flex-wrap items-center gap-2 rounded-xl bg-surface/95 p-2 pl-3 text-sm shadow-lg backdrop-blur" data-testid="barra-edicion">
+                <VectorSquare className="size-4 shrink-0 text-primary" aria-hidden />
+                <span className="min-w-0 flex-1 text-xs">
+                  <b className="block text-sm">Editando el límite</b>
+                  Arrastra los puntos blancos; toca un punto amarillo para agregar uno; clic derecho sobre un punto lo quita.
+                </span>
+                <span className="num text-sm" aria-live="polite" data-tip="El área se recalcula mientras mueves los puntos">
+                  {formatArea(areaTrazoHa, unidad)}
+                  {areaAntesHa != null && Math.abs((areaTrazoHa ?? 0) - areaAntesHa) > 1e-6 && (
+                    <span className={`block text-xs ${(areaTrazoHa ?? 0) > areaAntesHa ? "text-primary" : "text-warning"}`}>
+                      {(areaTrazoHa ?? 0) > areaAntesHa ? "+" : "−"}
+                      {formatArea(Math.abs((areaTrazoHa ?? 0) - areaAntesHa), unidad)}
+                    </span>
+                  )}
+                </span>
+                <button type="button" className="btn min-h-9 px-3" onClick={() => dibujando && guardarLimite(dibujando)} disabled={!trazo || guardandoLimite != null} data-tip="Guardar el límite nuevo; el área, lo no pastoreable y la altitud se recalculan solos">
+                  <Check className="size-4" aria-hidden /> {guardandoLimite ? "Guardando…" : "Guardar"}
+                </button>
+                <button type="button" className="btn-ghost min-h-9 px-2" onClick={cancelarDibujo} aria-label="Cancelar la edición" title="Cancelar sin guardar">
+                  <X className="size-4" aria-hidden />
+                </button>
+              </div>
             ) : (
               <div className="flex items-center gap-2 rounded-xl bg-surface/95 p-1.5 pl-3 text-sm shadow-lg backdrop-blur">
                 {!trazo && dibujando === "nuevo" && (
@@ -852,11 +1180,11 @@ export function MapaPotreros({
                   )}
                 </span>
                 {trazo && (
-                  <button type="button" className="btn-ghost" onClick={() => empezarDibujo(dibujando, forma, anchoRef.current)} aria-label="Volver a dibujar">
+                  <button type="button" className="btn-ghost" onClick={() => empezarDibujo(dibujando, forma, anchoRef.current)} aria-label="Volver a dibujar" title="Borrar el trazo y empezar de nuevo">
                     <Undo2 className="size-4" aria-hidden />
                   </button>
                 )}
-                <button type="button" className="btn-ghost" onClick={cancelarDibujo} aria-label="Cancelar dibujo">
+                <button type="button" className="btn-ghost" onClick={cancelarDibujo} aria-label="Cancelar dibujo" title="Cancelar sin guardar">
                   <X className="size-4" aria-hidden />
                 </button>
               </div>
@@ -941,7 +1269,10 @@ export function MapaPotreros({
             setFilas={setFilas}
             fincas={fincas}
             modulos={modulos}
-            existentes={potreros.map((p) => ({ id: p.id, nombre: p.nombre }))}
+            existentes={existentesImport}
+            zonasExistentes={zonas.map((z) => ({ id: z.id, nombre: z.nombre, tipo: z.tipo, geometria: z.geometria }))}
+            tiposPasto={tiposPasto}
+            guardarTipoPasto={guardarTipoPasto}
             unidad={unidad}
             enfocar={enfocarImportado}
             importar={importarPotreros}
@@ -1063,7 +1394,7 @@ export function MapaPotreros({
                 </Field>
               )}
               <Field label="Tipo de pasto" name="tipoPasto">
-                <input className="input" list="pastos-cr" placeholder="Ej. Estrella africana" />
+                <SelectorPasto opciones={tiposPasto} guardar={guardarTipoPasto} />
               </Field>
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Días de descanso" name="diasDescanso" hint="Objetivo">
@@ -1075,6 +1406,99 @@ export function MapaPotreros({
               </div>
               <Submit className="btn w-full">Guardar potrero</Submit>
             </ActionForm>
+          </div>
+        ) : multiActivo ? (
+          <div className="card card-pad" data-testid="panel-seleccion">
+            <div className="mb-2 flex items-start justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-lg font-bold">
+                <SquareDashedMousePointer className="size-4 text-primary" aria-hidden />
+                {seleccionados.length ? plural(seleccionados.length, "potrero seleccionado", "potreros seleccionados") : "Selecciona potreros"}
+              </h2>
+              <button type="button" className="btn-ghost -mr-2 -mt-1" onClick={salirMulti} aria-label="Terminar la selección" title="Terminar la selección (Esc)">
+                <X className="size-4" aria-hidden />
+              </button>
+            </div>
+            {seleccionados.length === 0 ? (
+              <p className="text-sm text-muted">
+                Toca los potreros en el mapa o en la lista. En computadora: <b>Shift + arrastrar</b> marca todos los que toque el rectángulo.
+              </p>
+            ) : (
+              <p className="num text-sm text-muted">
+                {formatArea(potreros.filter((p) => seleccionados.includes(p.id)).reduce((s, p) => s + (p.areaUtilHa ?? 0), 0), unidad, 1)} aprovechables
+              </p>
+            )}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" className="chip min-h-8 bg-surface-2 px-3 text-foreground hover:bg-border" onClick={() => sumarIds(conGeo.map((p) => p.id))} data-tip="Seleccionar todos los potreros dibujados">
+                Todos
+              </button>
+              {modulos.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className="chip min-h-8 bg-surface-2 px-3 text-foreground hover:bg-border"
+                  onClick={() => sumarIds(potreros.filter((p) => p.modulo?.id === m.id).map((p) => p.id))}
+                  data-tip={`Agregar todos los potreros de ${m.nombre}`}
+                >
+                  <span className="size-2 rounded-sm ring-1 ring-black/15" style={{ background: m.color }} aria-hidden />
+                  {m.nombre}
+                </button>
+              ))}
+              {seleccionados.length > 0 && (
+                <button type="button" className="chip min-h-8 px-3 text-muted hover:bg-surface-2" onClick={() => setSeleccionados([])} data-tip="Quitar todos de la selección">
+                  Ninguno
+                </button>
+              )}
+            </div>
+            {seleccionados.length > 0 && (
+              <>
+                {editable && editarPotreros && (
+                  <div className="mt-4 space-y-3 border-t border-border pt-3" aria-label="Cambiar a los seleccionados">
+                    <p className="text-sm font-semibold">Cambiar a los {seleccionados.length} seleccionados</p>
+                    <label className="block">
+                      <span className="label">Tipo de pasto</span>
+                      <SelectorPasto
+                        opciones={tiposPasto}
+                        guardar={guardarTipoPasto}
+                        value={masPasto}
+                        onChange={setMasPasto}
+                        extra={{ value: "__igual", label: "No cambiar" }}
+                        aria-label="Tipo de pasto para los seleccionados"
+                      />
+                    </label>
+                    {modulos.length > 0 && (
+                      <label className="block">
+                        <span className="label">Módulo</span>
+                        <select className="input" value={masModulo} onChange={(e) => setMasModulo(e.target.value)}>
+                          <option value="__igual">No cambiar</option>
+                          <option value="">Sin módulo</option>
+                          {modulos.map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="block">
+                        <span className="label" data-tip="Días que debe descansar cada potrero entre pastoreos. Vacío = no cambiar">Días descanso</span>
+                        <input className="input num" type="number" inputMode="numeric" min={1} max={365} placeholder="No cambiar" value={masDescanso} onChange={(e) => setMasDescanso(e.target.value)} />
+                      </label>
+                      <label className="block">
+                        <span className="label" data-tip="Días que el lote se queda en cada potrero. Vacío = no cambiar">Días ocupación</span>
+                        <input className="input num" type="number" inputMode="numeric" min={1} max={60} placeholder="No cambiar" value={masOcupacion} onChange={(e) => setMasOcupacion(e.target.value)} />
+                      </label>
+                    </div>
+                    <button type="button" className="btn w-full" onClick={guardarMasivo} disabled={guardandoMas}>
+                      <Check className="size-4" aria-hidden /> {guardandoMas ? "Guardando…" : `Aplicar a ${plural(seleccionados.length, "potrero")}`}
+                    </button>
+                  </div>
+                )}
+                <Link
+                  href={`/app/${slug}/comparar?ids=${seleccionados.slice(0, 8).join(",")}`}
+                  className="btn-secondary mt-3 w-full"
+                  data-tip="Compara cobertura, crecimiento, descanso, carga y costos de los seleccionados (hasta 8)"
+                >
+                  <GitCompareArrows className="size-4" aria-hidden /> Comparar{seleccionados.length > 8 ? " los primeros 8" : ""}
+                </Link>
+              </>
+            )}
           </div>
         ) : sel ? (
           <div className="card card-pad">
@@ -1110,18 +1534,45 @@ export function MapaPotreros({
                   <dd className="num font-semibold">{formatArea(sel.areaHa - sel.areaUtilHa, unidad)} de {formatArea(sel.areaHa, unidad)}</dd>
                 </div>
               )}
+              <div>
+                <dt className="flex items-center gap-1 text-xs text-muted" data-tip="Calculada sola con el modelo de elevación en la zona del potrero cada vez que se dibuja o se edita su límite">
+                  <Mountain className="size-3" aria-hidden /> Altitud
+                </dt>
+                <dd className="num font-semibold">{sel.altitudMsnm == null ? "—" : `${formatNum(sel.altitudMsnm, 0)} msnm`}</dd>
+              </div>
+              <div>
+                <dt className="flex items-center gap-1 text-xs text-muted" data-tip="Cuándo estará en su punto y cuándo se pasa si no se pastorea, con el pronóstico del clima">
+                  <CalendarCheck className="size-3" aria-hidden /> Predicción
+                </dt>
+                <dd className="text-xs font-semibold">{textoPrediccion(sel, hoy)}</dd>
+              </div>
             </dl>
             <div className="mt-4 flex flex-wrap gap-2">
-              <Link href={`/app/${slug}/potreros/${sel.id}`} className="btn flex-1">
+              <Link href={`/app/${slug}/potreros/${sel.id}`} className="btn flex-1" data-tip="Pastoreos, aforos, aplicaciones, labores y predicción de este potrero">
                 Ver historial <ArrowRight className="size-4" aria-hidden />
               </Link>
+              {editable && dibujando !== sel.id && sel.geometria && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => empezarEdicion(sel.id, sel.geometria!)}
+                  data-tip="Mueve las esquinas del límite en el mapa; el área se recalcula al instante"
+                >
+                  <VectorSquare className="size-4" aria-hidden /> Editar límite
+                </button>
+              )}
               {editable && dibujando !== sel.id && (
-                <button type="button" className="btn-secondary" onClick={() => empezarDibujo(sel.id)}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => empezarDibujo(sel.id)}
+                  data-tip={sel.geometria ? "Borra el límite y trázalo de nuevo desde cero" : "Traza el límite de este potrero en el mapa"}
+                >
                   <PenLine className="size-4" aria-hidden /> {sel.geometria ? "Redibujar" : "Dibujar"}
                 </button>
               )}
             </div>
-            {dibujando === sel.id && trazo && (
+            {dibujando === sel.id && trazo && !editando && (
               <button type="button" className="btn mt-2 w-full" onClick={() => guardarLimite(sel.id)} disabled={guardandoLimite === sel.id}>
                 <Check className="size-4" aria-hidden /> Guardar límite ({formatArea(areaTrazoHa, unidad)})
               </button>
@@ -1174,12 +1625,23 @@ export function MapaPotreros({
                   )}
                   <Submit className="btn w-full">Guardar</Submit>
                 </ActionForm>
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {dibujando !== zSel.id && zSel.anchoM == null && (
+                    <button
+                      type="button"
+                      className="btn-secondary flex-1"
+                      onClick={() => empezarEdicion(zSel.id, zSel.geometria)}
+                      data-tip="Mueve las esquinas del área en el mapa; lo que se descuenta de cada potrero se recalcula"
+                    >
+                      <VectorSquare className="size-4" aria-hidden /> Editar límite
+                    </button>
+                  )}
                   {dibujando !== zSel.id && (
                     <button
                       type="button"
                       className="btn-secondary flex-1"
                       onClick={() => (zSel.anchoM != null ? empezarDibujo(zSel.id, "linea", zSel.anchoM) : empezarDibujo(zSel.id))}
+                      data-tip="Borra el trazo y dibújalo de nuevo"
                     >
                       <PenLine className="size-4" aria-hidden /> Redibujar
                     </button>
@@ -1193,7 +1655,7 @@ export function MapaPotreros({
                     <Trash2 className="size-4" aria-hidden /> Eliminar
                   </BotonAccion>
                 </div>
-                {dibujando === zSel.id && trazo && (
+                {dibujando === zSel.id && trazo && !editando && (
                   <button type="button" className="btn mt-2 w-full" onClick={() => guardarLimite(zSel.id)} disabled={guardandoLimite === zSel.id}>
                     <Check className="size-4" aria-hidden /> Guardar límite ({formatArea(areaTrazoHa, unidad)})
                   </button>
@@ -1223,11 +1685,16 @@ export function MapaPotreros({
               <li key={p.id}>
                 <button
                   type="button"
-                  onClick={() => (asignando ? pintar(p.id) : irA(p))}
-                  aria-pressed={asignando ? undefined : seleccion === p.id}
-                  title={asignando ? `Pintar con ${pincel ? modPorId.get(pincel)?.nombre : "Sin módulo"}` : undefined}
-                  className={`flex min-h-12 w-full items-center gap-3 px-4 text-left text-sm hover:bg-surface-2 ${!asignando && seleccion === p.id ? "bg-surface-2" : ""}`}
+                  onClick={() => (asignando ? pintar(p.id) : multiActivo ? alternar(p.id) : irA(p))}
+                  aria-pressed={asignando ? undefined : multiActivo ? seleccionados.includes(p.id) : seleccion === p.id}
+                  title={asignando ? `Pintar con ${pincel ? modPorId.get(pincel)?.nombre : "Sin módulo"}` : multiActivo ? (seleccionados.includes(p.id) ? "Quitar de la selección" : "Agregar a la selección") : undefined}
+                  className={`flex min-h-12 w-full items-center gap-3 px-4 text-left text-sm hover:bg-surface-2 ${(!asignando && seleccion === p.id) || (multiActivo && seleccionados.includes(p.id)) ? "bg-surface-2" : ""}`}
                 >
+                  {multiActivo && (
+                    <span className={`grid size-4 shrink-0 place-items-center rounded border ${seleccionados.includes(p.id) ? "border-primary bg-primary text-on-primary" : "border-border"}`} aria-hidden>
+                      {seleccionados.includes(p.id) && <Check className="size-3" />}
+                    </span>
+                  )}
                   <span
                     className={`size-2.5 shrink-0 rounded-full ${asignando && p.id in pendientes ? "ring-2 ring-foreground ring-offset-1 ring-offset-surface" : ""}`}
                     style={{ background: colorEf(p, colorPor) }}

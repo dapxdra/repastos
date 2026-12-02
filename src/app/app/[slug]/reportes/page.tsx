@@ -141,7 +141,7 @@ export default async function Reportes({ params, searchParams }: PageProps<"/app
         ))}
       </div>
 
-      <Card titulo="Movimientos" icono={Repeat2}>
+      <Card titulo="Movimientos" ayuda="Pastoreos del período para el reporte" icono={Repeat2}>
         {filas.length === 0 ? (
           <Vacio icono={FileBarChart} titulo="Sin pastoreos en el período" texto="Cambia las fechas o el lote." />
         ) : (
@@ -177,7 +177,7 @@ export default async function Reportes({ params, searchParams }: PageProps<"/app
       </Card>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2 print:grid-cols-2">
-        <Card titulo="Por potrero" icono={FileBarChart}>
+        <Card titulo="Por potrero" ayuda="Pastoreos, días y carga de cada potrero en el período" icono={FileBarChart}>
           {porPotrero.length === 0 ? (
             <p className="text-sm text-muted">—</p>
           ) : (
@@ -197,7 +197,7 @@ export default async function Reportes({ params, searchParams }: PageProps<"/app
           )}
         </Card>
         <div className="space-y-4">
-          <Card titulo="Insumos aplicados" icono={Sprout}>
+          <Card titulo="Insumos aplicados" ayuda="Productos aplicados en el período, con cantidad y costo" icono={Sprout}>
             {aplicaciones.length === 0 ? <p className="text-sm text-muted">Sin aplicaciones en el período.</p> : (
               <ul className="space-y-2 text-sm">
                 {aplicaciones.map((a) => (
@@ -209,7 +209,7 @@ export default async function Reportes({ params, searchParams }: PageProps<"/app
               </ul>
             )}
           </Card>
-          <Card titulo="Labores" icono={ClipboardList}>
+          <Card titulo="Labores" ayuda="Siembras, chapias, cosechas, riegos y tareas de este potrero" icono={ClipboardList}>
             {labores.length === 0 ? <p className="text-sm text-muted">Sin labores en el período.</p> : (
               <ul className="space-y-2 text-sm">
                 {labores.map((l) => (

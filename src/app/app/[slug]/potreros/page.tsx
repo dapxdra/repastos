@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { eq } from "drizzle-orm";
-import { Fence, Layers3, Mountain, Plus, Sparkles, Trash2, Trees } from "lucide-react";
+import { Fence, GitCompareArrows, Layers3, Map as MapaIcono, Mountain, Plus, Sparkles, Sprout, Trash2, Trees } from "lucide-react";
 import { db, schema } from "@/db";
 import { puede, requireOrg } from "@/lib/tenant";
-import { modulosDeOrg, potrerosConEstado, zonasDeOrg, type PotreroConEstado } from "@/lib/consultas";
+import { modulosDeOrg, potrerosConEstado, tiposPastoDeOrg, zonasDeOrg, type PotreroConEstado } from "@/lib/consultas";
 import { MODULOS_SUGERIDOS, TIPOS_ZONA, TIPOS_ZONA_IDS, descansoQuePermite, detalleEstado, formatArea, simboloUnidad, formatNum, plural } from "@/lib/dominio";
 import { Card, EstadoBadge, ModuloChip, PageHeader, Tabla, Vacio } from "@/components/ui";
+import { SelectorPasto } from "@/components/selector-pasto";
+import { especiePorClave } from "@/lib/forraje";
 import { ActionForm, BotonAccion, Field, Submit } from "@/components/forms";
-import { MarcarGrupo, SelectorColor } from "@/components/modulos";
-import { actualizarModulo, asignarModulo, calcularAltitudes, crearModulo, crearModulosSugeridos, crearPotrero, eliminarModulo } from "../actions";
+import { AbrirMarcados, MarcarGrupo, SelectorColor } from "@/components/modulos";
+import { actualizarModulo, calcularAltitudes, crearModulo, crearModulosSugeridos, crearPotrero, editarMarcados, eliminarModulo, eliminarTipoPasto, guardarTipoPasto } from "../actions";
 
 export const metadata = { title: "Potreros" };
 
@@ -19,7 +21,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
   const { org, rol } = await requireOrg(slug);
   const u = org.unidadArea;
   const esAdmin = puede(rol, "administrador");
-  const [potreros, fincas, modulos, zonas] = await Promise.all([
+  const [potreros, fincas, modulos, zonas, tipos] = await Promise.all([
     potrerosConEstado(org.id),
     db
       .select({ id: schema.fincas.id, nombre: schema.fincas.nombre, areaHa: schema.fincas.areaHa })
@@ -28,7 +30,10 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
       .orderBy(schema.fincas.nombre),
     modulosDeOrg(org.id),
     zonasDeOrg(org.id),
+    tiposPastoDeOrg(org.id),
   ]);
+  const guardarPasto = guardarTipoPasto.bind(null, slug);
+  const propios = tipos.opciones.filter((t) => t.propio);
 
   const grupos: { key: string; modulo: (typeof modulos)[number] | null; items: PotreroConEstado[] }[] = [
     ...modulos.map((m) => ({ key: m.id, modulo: m, items: potreros.filter((p) => p.moduloId === m.id) })),
@@ -57,8 +62,9 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
           <th>Potrero</th>
           <th>Estado</th>
           <th>Pasto</th>
-          <th className="text-right">Área aprovechable</th>
-          <th className="text-right">Aforo</th>
+          <th className="text-right" data-tip="Área total menos bosque, caminos y otras áreas no pastoreables, y el descuento manual">Área aprovechable</th>
+          <th className="text-right" data-tip="Altitud calculada de la zona del potrero en el mapa">Altitud</th>
+          <th className="text-right" data-tip="Último aforo medido (kg MS/ha)">Aforo</th>
         </tr>
       </thead>
       {grupos.map((g) => {
@@ -73,7 +79,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
                   <MarcarGrupo grupo={g.key} etiqueta={`Marcar todos los potreros de ${g.modulo?.nombre ?? "sin módulo"}`} />
                 </td>
               )}
-              <td colSpan={5}>
+              <td colSpan={6}>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <ModuloChip modulo={g.modulo} />
                   <span className="text-xs text-muted">
@@ -111,6 +117,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
                     </span>
                   )}
                 </td>
+                <td className="num text-right text-muted">{p.altitudMsnm == null ? "—" : `${formatNum(p.altitudMsnm, 0)} m`}</td>
                 <td className="num text-right">{p.ultimoAforo ? `${formatNum(p.ultimoAforo.kgMsHa, 0)} kg` : "—"}</td>
               </tr>
             ))}
@@ -128,9 +135,9 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
         acciones={
           <>
             {esAdmin && modulos.length > 0 && potreros.some((p) => p.tieneGeometria) && (
-              <Link href={`/app/${slug}/mapa?asignar=1`} className="btn-secondary">Asignar módulos en el mapa</Link>
+              <Link href={`/app/${slug}/mapa?asignar=1`} className="btn-secondary" data-tip="Elige un módulo y pinta los potreros tocándolos en el mapa">Asignar módulos en el mapa</Link>
             )}
-            <Link href={`/app/${slug}/mapa`} className="btn-secondary">Dibujar o importar en el mapa</Link>
+            <Link href={`/app/${slug}/mapa`} className="btn-secondary" data-tip="Dibuja, edita o importa los límites; también puedes seleccionar varios potreros en el mapa">Dibujar o importar en el mapa</Link>
           </>
         }
       />
@@ -139,16 +146,38 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
           {potreros.length === 0 ? (
             <Vacio icono={Fence} titulo="Sin potreros" texto="Dibújalos o impórtalos en el mapa, o agrégalos con el formulario." />
           ) : esAdmin ? (
-            <ActionForm action={asignarModulo.bind(null, slug)} className="space-y-3">
-              <div className="flex flex-wrap items-end gap-2 rounded-xl border border-border p-3">
-                <Field label="Asignar los potreros marcados a" name="moduloId" className="min-w-52 flex-1">
-                  <select className="input" defaultValue={modulos[0]?.id ?? ""}>
-                    {modulos.map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
-                    <option value="">Sin módulo</option>
-                  </select>
-                </Field>
-                <Submit className="btn">Asignar</Submit>
-              </div>
+            <ActionForm action={editarMarcados.bind(null, slug)} className="space-y-3">
+              <fieldset className="rounded-xl border border-border p-3">
+                <legend className="px-1 text-sm font-semibold">Cambiar a los potreros marcados</legend>
+                <p className="mb-3 text-xs text-muted">Marca los potreros en la lista (o un módulo entero con su casilla) y elige solo lo que quieres cambiar; lo demás queda igual.</p>
+                <div className="grid-campos grid gap-3">
+                  <Field label="Tipo de pasto" name="tipoPasto">
+                    <SelectorPasto opciones={tipos.opciones} guardar={guardarPasto} extra={{ value: "__igual", label: "No cambiar" }} />
+                  </Field>
+                  <Field label="Módulo" name="moduloId">
+                    <select className="input" defaultValue="__igual">
+                      <option value="__igual">No cambiar</option>
+                      {modulos.map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
+                      <option value="">Sin módulo</option>
+                    </select>
+                  </Field>
+                  <Field label="Días de descanso" name="diasDescanso" hint="Vacío = no cambiar">
+                    <input className="input" type="number" inputMode="numeric" min={1} max={365} placeholder="No cambiar" />
+                  </Field>
+                  <Field label="Días de ocupación" name="diasOcupacion" hint="Vacío = no cambiar">
+                    <input className="input" type="number" inputMode="numeric" min={1} max={60} placeholder="No cambiar" />
+                  </Field>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Submit className="btn">Aplicar a los marcados</Submit>
+                  <AbrirMarcados base={`/app/${slug}`} destino="comparar" tip="Compara los marcados (hasta 8): cobertura, crecimiento, descanso, carga y costos">
+                    <GitCompareArrows className="size-4" aria-hidden /> Comparar marcados
+                  </AbrirMarcados>
+                  <AbrirMarcados base={`/app/${slug}`} destino="mapa" className="btn-ghost" tip="Ver los marcados seleccionados en el mapa">
+                    <MapaIcono className="size-4" aria-hidden /> Ver en el mapa
+                  </AbrirMarcados>
+                </div>
+              </fieldset>
               {tabla}
             </ActionForm>
           ) : (
@@ -158,7 +187,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
 
         <div className="space-y-4">
           {usoSuelo.length > 0 && (
-            <Card titulo="Uso del suelo" icono={Trees}>
+            <Card titulo="Uso del suelo" ayuda="Cuánto de cada finca es pastoreable y cuánto es bosque, caminos, agua o instalaciones" icono={Trees}>
               <div className="space-y-4" data-testid="uso-suelo">
                 {usoSuelo.map(({ f, pastoreable, porTipo, descuentos, mapeado, total }) => {
                   const base = Math.max(total ?? 0, mapeado);
@@ -197,7 +226,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
             </Card>
           )}
 
-          <Card titulo="Módulos por hato" icono={Layers3}>
+          <Card titulo="Módulos por hato" ayuda="Grupos de potreros por hato: cada lote rota dentro de su módulo" icono={Layers3}>
             {modulos.length === 0 ? (
               <div className="space-y-3 text-sm">
                 <p className="text-muted">
@@ -263,7 +292,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
           </Card>
 
           {esAdmin && fincas.length > 0 && (
-            <Card titulo="Agregar sin mapa" icono={Plus} className="h-fit">
+            <Card titulo="Agregar sin mapa" ayuda="Potrero sin dibujar: escribe su área a mano. Luego puedes dibujarlo en el mapa" icono={Plus} className="h-fit">
               <ActionForm action={crearPotrero.bind(null, slug)}>
                 <Field label="Nombre" name="nombre" required><input className="input" /></Field>
                 {fincas.length > 1 ? (
@@ -280,7 +309,7 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
                   </Field>
                 )}
                 <Field label="Tipo de pasto" name="tipoPasto">
-                  <input className="input" list="pastos-cr" />
+                  <SelectorPasto opciones={tipos.opciones} guardar={guardarPasto} />
                 </Field>
                 <Field label={`Área (${simboloUnidad(u)})`} name="area"><input className="input" type="number" inputMode="decimal" step="any" min={0} /></Field>
                 <div className="grid grid-cols-2 gap-3">
@@ -292,11 +321,36 @@ export default async function Potreros({ params }: PageProps<"/app/[slug]/potrer
             </Card>
           )}
 
+          <Card titulo="Tipos de pasto" icono={Sprout} className="h-fit" ayuda="La lista de pastos para elegir en cada potrero. Los que agregues usan el crecimiento del pasto de referencia que se les parece">
+            <p className="text-sm text-muted">
+              {tipos.opciones.length - propios.length} en la lista
+              {propios.length ? ` y ${plural(propios.length, "agregado", "agregados")} por tu ganadería` : ""}. Para agregar uno, elige «Agregar otro tipo de pasto…» en cualquier selector de pasto.
+            </p>
+            {propios.length > 0 && (
+              <ul className="mt-3 divide-y divide-border text-sm">
+                {propios.map((t) => (
+                  <li key={t.id} className="flex items-center gap-2 py-2">
+                    <span className="min-w-0 flex-1">
+                      <b className="font-medium">{t.nombre}</b>
+                      <span className="block text-xs text-muted">Crece como {especiePorClave(t.base).label} · {plural(potreros.filter((p) => p.tipoPasto === t.nombre).length, "potrero")}</span>
+                    </span>
+                    {esAdmin && t.id && (
+                      <BotonAccion action={eliminarTipoPasto.bind(null, slug, t.id)} className="btn-ghost min-h-9 px-2 text-danger" confirmar={`¿Quitar «${t.nombre}» de la lista? Los potreros que lo tienen lo conservan.`}>
+                        <Trash2 className="size-4" aria-hidden />
+                        <span className="sr-only">Quitar {t.nombre}</span>
+                      </BotonAccion>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
           {esAdmin && potreros.some((p) => p.tieneGeometria) && (
-            <Card titulo="Altitud por potrero" icono={Mountain} className="h-fit">
+            <Card titulo="Altitud por potrero" icono={Mountain} className="h-fit" ayuda="Se calcula sola de la zona del mapa cada vez que dibujas, editas o importas un límite. Aquí puedes completar los que falten o recalcular todos">
               <p className="mb-3 text-sm text-muted">
-                En fincas de ladera cada 100 m de desnivel son ~0,6 °C y varios días más de descanso. Calcula la altitud de los potreros
-                dibujados con el modelo de elevación Copernicus (se envía solo el punto central de cada potrero a Open-Meteo).
+                En fincas de ladera cada 100 m de desnivel son ~0,6 °C y varios días más de descanso. La altitud de cada potrero se calcula sola
+                de su zona en el mapa (modelo de elevación Copernicus; se envían a Open-Meteo solo unos puntos dentro del potrero).
                 {" "}{potreros.filter((p) => p.tieneGeometria && p.altitudMsnm == null).length} de {potreros.filter((p) => p.tieneGeometria).length} potreros dibujados sin altitud.
               </p>
               <ActionForm action={calcularAltitudes.bind(null, slug)} className="space-y-2">

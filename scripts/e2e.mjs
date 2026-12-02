@@ -123,7 +123,7 @@ try {
   const mz = Number(areaTxt.match(/([\d\s.,]+)\s*mz/)[1].replace(/\s/g, "").replace(",", "."));
   assert.ok(mz > 1 && mz < 100, `área inesperada: ${areaTxt}`);
   await page.getByLabel("Nombre").fill("Potrero 1");
-  await page.getByLabel("Tipo de pasto").fill("Kikuyo");
+  await page.getByLabel("Tipo de pasto").selectOption("Kikuyo");
   await page.click("button:has-text('Guardar potrero')");
   await page.getByRole("button", { name: /Potrero 1/ }).waitFor({ timeout: 20_000 });
   await page.waitForTimeout(1500); // teselas satelitales
@@ -198,7 +198,7 @@ try {
   // 10. Aforo y lluvia
   await ir("/campo");
   await page.getByLabel("Milímetros").fill("12.5");
-  await page.click("button:has-text('Guardar'):near(:text('Milímetros'))");
+  await page.locator("form", { has: page.getByLabel("Milímetros") }).getByRole("button", { name: "Guardar", exact: true }).click();
   await guardado(page, "12.5 mm registrados");
   await elegir(page.getByLabel("Potrero", { exact: true }), "Potrero 1 ");
   await page.getByLabel("kg MS/ha").fill("2500");
@@ -450,9 +450,10 @@ try {
   await page.goto(page.url());
   await page.getByLabel("Marcar todos los potreros de sin módulo").check();
   await page.getByLabel("Marcar Potrero 2", { exact: true }).uncheck();
-  await page.getByLabel("Asignar los potreros marcados a").selectOption({ label: "Ordeño AM" });
-  await page.getByRole("button", { name: "Asignar", exact: true }).click();
-  await guardado(page, "7 potreros asignados a Ordeño AM");
+  const masivo = page.locator("fieldset", { hasText: "Cambiar a los potreros marcados" });
+  await masivo.getByLabel("Módulo").selectOption({ label: "Ordeño AM" });
+  await masivo.getByRole("button", { name: "Aplicar a los marcados" }).click();
+  await guardado(page, "7 potreros actualizados: módulo");
   const grupoAM = page.getByTestId("grupo-Ordeño AM");
   await grupoAM.getByText("Shape Dos").waitFor();
   assert.match(await grupoAM.innerText(), /7 potreros/);
@@ -460,6 +461,21 @@ try {
   assert.match(await page.getByTestId("grupo-sin-modulo").innerText(), /Potrero 2/);
   await shot(page, "13-potreros-modulos");
   ok("Módulos: sugeridos por tipo de ganadería, propio con color, nombre repetido rechazado y asignación masiva");
+
+  // Tipo de pasto nuevo desde el selector y aplicado a varios potreros a la vez
+  await page.goto(page.url());
+  await page.getByLabel("Marcar todos los potreros de Ordeño AM").check();
+  const masivo2 = page.locator("fieldset", { hasText: "Cambiar a los potreros marcados" });
+  await masivo2.getByLabel("Tipo de pasto").selectOption("__nuevo");
+  await masivo2.getByLabel("Nombre del pasto").fill("Brachiaria Cobra");
+  await masivo2.getByLabel("Crece como").selectOption("brachiaria");
+  await masivo2.getByRole("button", { name: "Guardar pasto" }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll("select")].some((s) => s.value === "Brachiaria Cobra"), null, { timeout: 20_000 });
+  await masivo2.getByRole("button", { name: "Aplicar a los marcados" }).click();
+  await guardado(page, "7 potreros actualizados: pasto Brachiaria Cobra");
+  await page.locator("section", { hasText: "Tipos de pasto" }).getByText("Crece como Brachiaria").waitFor();
+  assert.match(await page.getByTestId("grupo-Ordeño AM").innerText(), /Brachiaria Cobra/);
+  ok("Tipos de pasto: lista de referencia, uno nuevo guardado desde el selector y asignado a 7 potreros a la vez");
 
   // Hato en su módulo: sugerencia dentro del módulo y movimiento de un toque
   await ir("/rotacion");
@@ -508,7 +524,7 @@ try {
   await ir("/forraje");
   await page.getByRole("heading", { name: "Cuña forrajera" }).waitFor();
   await page.getByRole("img", { name: /Cuña forrajera de \d+ potreros/ }).waitFor();
-  const filaP1 = page.getByRole("row").filter({ has: page.getByRole("link", { name: "Potrero 1", exact: true }) });
+  const filaP1 = page.locator("section", { hasText: "Potreros por cobertura" }).getByRole("row").filter({ has: page.getByRole("link", { name: "Potrero 1", exact: true }) });
   assert.match(await filaP1.innerText(), /Aforo/);
   assert.match(await page.locator("body").innerText(), /1\s?200 msnm.*caribe/i);
   await shot(page, "16-forraje");
@@ -554,6 +570,25 @@ try {
   await ir("/herramientas");
   await page.getByText("Correr la cerca", { exact: true }).waitFor();
   await page.getByText("Costo del kg MS extra", { exact: true }).waitFor();
+  assert.ok(!/\bkg MS\/ha\b|t MS\/ha|por ha\b/.test(await page.locator("main").innerText()), "Herramientas debe medir todo en metros");
+  await page.getByText("g/m²").first().waitFor();
+  // Comparativa entre potreros y de un potrero consigo mismo
+  await ir("/comparar");
+  await page.getByText("Elegir potreros").waitFor();
+  await page.getByText("Potrero 1", { exact: true }).click();
+  await page.getByText("Shape Dos", { exact: true }).click();
+  await page.getByRole("button", { name: "Comparar" }).click();
+  await page.waitForURL(/ids=/);
+  await page.getByRole("heading", { name: /Lado a lado/ }).waitFor();
+  await page.getByRole("cell", { name: /Cobertura hoy/ }).waitFor();
+  await ir("/comparar?ids=" + new URL(page.url()).searchParams.getAll("ids")[0]);
+  await page.getByRole("heading", { name: "Este período contra el anterior" }).waitFor();
+  await page.getByRole("heading", { name: /^Ciclos de pastoreo de / }).waitFor();
+  await shot(page, "17b-comparar");
+  // Predicción de repastos en Forraje
+  await ir("/forraje");
+  await page.getByRole("heading", { name: "Predicción de repastos" }).waitFor();
+  ok("Herramientas en metros; comparativa entre potreros y por ciclos; predicción de repastos");
   await ir("/reportes");
   await page.getByRole("cell", { name: "Vacas ordeño A" }).first().waitFor();
   assert.match(await page.getByRole("link", { name: "WhatsApp" }).getAttribute("href"), /^https:\/\/wa\.me\/\?text=/);

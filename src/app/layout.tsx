@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Inter, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { SCRIPT_TEMA } from "@/components/tema";
+import { Ayudas } from "@/components/ayudas";
 
 const inter = Inter({ variable: "--font-inter", subsets: ["latin"] });
 const jakarta = Plus_Jakarta_Sans({ variable: "--font-jakarta", subsets: ["latin"], weight: ["600", "700", "800"] });
@@ -24,7 +25,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         {/* Aplica el tema guardado (claro/oscuro/sistema) antes de pintar */}
         <script dangerouslySetInnerHTML={{ __html: SCRIPT_TEMA }} />
       </head>
-      <body className="min-h-full">{children}</body>
+      <body className="min-h-full">
+        {children}
+        <Ayudas />
+      </body>
     </html>
   );
 }

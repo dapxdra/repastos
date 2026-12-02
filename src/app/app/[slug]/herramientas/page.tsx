@@ -4,6 +4,7 @@ import { requireOrg } from "@/lib/tenant";
 import { potrerosConForraje } from "@/lib/consultas";
 import { hoyCR } from "@/lib/dominio";
 import { demandaDeLote } from "@/lib/plan";
+import { parametrosPasto } from "@/lib/forraje";
 import { PageHeader } from "@/components/ui";
 import { Calculadoras } from "./calculadoras";
 
@@ -12,7 +13,7 @@ export const metadata = { title: "Herramientas" };
 export default async function Herramientas({ params }: PageProps<"/app/[slug]/herramientas">) {
   const { slug } = await params;
   const { org } = await requireOrg(slug);
-  const [{ potreros, climas }, lotes, [urea]] = await Promise.all([
+  const [{ potreros, climas, propios }, lotes, [urea]] = await Promise.all([
     potrerosConForraje(org.id),
     db.select().from(schema.lotes).where(eq(schema.lotes.orgId, org.id)),
     db
@@ -25,6 +26,7 @@ export default async function Herramientas({ params }: PageProps<"/app/[slug]/he
   const areaHa = potreros.reduce((s, p) => s + (p.areaUtilHa ?? 0), 0);
   const areaDato = conDato.reduce((s, p) => s + p.areaUtilHa!, 0);
   const cobertura = areaDato > 0 ? conDato.reduce((s, p) => s + p.est.cobertura! * p.areaUtilHa!, 0) / areaDato : 0;
+  const conArea = potreros.filter((p) => p.areaUtilHa);
   const cabezas = lotes.reduce((s, l) => s + l.cabezas, 0);
   const pasto = lotes.reduce((s, l) => s + demandaDeLote(l).pasto, 0);
   // Pasto más común de la ganadería
@@ -35,15 +37,15 @@ export default async function Herramientas({ params }: PageProps<"/app/[slug]/he
 
   return (
     <>
-      <PageHeader titulo="Herramientas" descripcion="Calculadoras para decidir en el día a día: etapa de hoja, franjas con cerca eléctrica, respuesta al nitrógeno, banco forrajero y días de pastoreo." />
+      <PageHeader titulo="Herramientas" descripcion="Calculadoras para decidir en el día a día, todo en metros: etapa de hoja, franjas con cerca eléctrica, respuesta al nitrógeno, banco forrajero y días de pastoreo." />
       <Calculadoras
         defaults={{
-          unidad: org.unidadArea,
           hoy: hoyCR(),
           altitud,
-          pasto: pastoComun,
+          pasto: parametrosPasto(pastoComun, propios).clave,
           cobertura,
           areaHa: Number(areaHa.toFixed(2)),
+          areaPotreroHa: conArea.length ? conArea.reduce((s, p) => s + p.areaUtilHa!, 0) / conArea.length : 1,
           cabezas,
           consumoAnimal: cabezas > 0 ? pasto / cabezas : 0,
           precioUreaSaco: urea?.precio ? Number(urea.precio) * 45 : null,

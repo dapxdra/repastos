@@ -65,7 +65,7 @@ for (let i = 0; i < 13; i++) {
       clave: `O${n}`,
       nombre: `Aparto ${n}`,
       modulo: "ordeno",
-      pasto: n === 25 ? "Brachiaria híbrido Cayman" : "Estrella africana",
+      pasto: n === 25 ? "Brachiaria híbrido (Cayman)" : "Estrella africana",
       descanso: n === 25 ? 35 : 24,
       ocupacion: 1,
       geom: rect(x, y, w, ALTO),
@@ -96,7 +96,7 @@ for (let i = 0; i < 8; i++) {
     clave: `N${i + 1}`,
     nombre: `Novillas ${i + 1}`,
     modulo: "novillas",
-    pasto: i < 4 ? "Brachiaria Marandú" : "Mulato II",
+    pasto: i < 4 ? "Brachiaria brizantha (Marandú)" : "Brachiaria híbrido (Mulato II)",
     descanso: 21,
     ocupacion: 3,
     geom: rect(XFIN_ORDENO + 0.0004 + col * 0.00094, Y0 + fila * 0.00094, 0.0009, 0.0009),
@@ -195,6 +195,23 @@ try {
     P[p.clave] = { id: r.id, ha: h, ...p };
   }
 
+  // Altitud de cada potrero desde el modelo de elevación (Open-Meteo), como hace la app al dibujar
+  try {
+    const lista = Object.values(P);
+    const centros = lista.map((p) => {
+      const r = p.geom.coordinates[0].slice(0, -1);
+      return [r.reduce((s, c) => s + c[0], 0) / r.length, r.reduce((s, c) => s + c[1], 0) / r.length];
+    });
+    const url = `https://api.open-meteo.com/v1/elevation?latitude=${centros.map((c) => c[1].toFixed(5)).join(",")}&longitude=${centros.map((c) => c[0].toFixed(5)).join(",")}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+    const { elevation } = await res.json();
+    for (const [k, p] of lista.entries()) {
+      if (Number.isFinite(elevation?.[k])) await q(`update potreros set altitud_msnm = $1 where id = $2`, [Math.round(elevation[k]), p.id]);
+    }
+  } catch (e) {
+    console.warn("Sin altitud por potrero (el servicio de elevación no respondió):", e.message);
+  }
+
   for (const z of zonas) {
     await q(`insert into zonas (org_id, finca_id, nombre, tipo, geometria, area_ha) values ($1,$2,$3,$4,$5,$6)`, [
       O,
@@ -263,8 +280,8 @@ try {
       hojas == null ? null : Math.round(hojas * 2) / 2,
     ]);
   };
-  const TASA = { "Estrella africana": 52, Transvala: 48, "Brachiaria Marandú": 60, "Mulato II": 66, "Brachiaria híbrido Cayman": 64 };
-  const RESIDUO = { "Estrella africana": 1500, Transvala: 1400, "Brachiaria Marandú": 1600, "Mulato II": 1700, "Brachiaria híbrido Cayman": 1700 };
+  const TASA = { "Estrella africana": 52, Transvala: 48, "Brachiaria brizantha (Marandú)": 60, "Brachiaria híbrido (Mulato II)": 66, "Brachiaria híbrido (Cayman)": 64 };
+  const RESIDUO = { "Estrella africana": 1500, Transvala: 1400, "Brachiaria brizantha (Marandú)": 1600, "Brachiaria híbrido (Mulato II)": 1700, "Brachiaria híbrido (Cayman)": 1700 };
   const cobertura = (clave, d) => {
     const p = P[clave];
     const desde = ultimaSalida(clave, d);

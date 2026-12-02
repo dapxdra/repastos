@@ -189,10 +189,10 @@ export default async function Inicio({ params }: PageProps<"/app/[slug]">) {
       />
 
       <div className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 xl:grid-cols-4" data-testid="kpis">
-        <Stat icono={CheckCircle2} etiqueta="Listos para pastoreo" valor={resumen?.totales.listos ?? cuenta("listo")} detalle={`${cuenta("en_descanso")} en descanso · ${plural(cuenta("ocupado"), "ocupado")}`} />
-        <Stat icono={Hourglass} tono="warning" etiqueta="En espera por aplicación" valor={resumen?.totales.enEspera ?? cuenta("en_espera")} detalle={proximas.length ? `${proximas.length} se liberan esta semana` : "Sin liberaciones próximas"} />
-        <Stat icono={Gauge} tono="sky" etiqueta={`Carga animal (UA/${unidadTasa(u)})`} valor={formatNum(carga, 2)} detalle={`${formatNum(uaTotal, 1)} UA en ${formatArea(areaTotal, u, 1)} pastoreables`} />
-        <Stat icono={CloudRain} tono="accent" etiqueta="Lluvia, últimos 30 días" valor={`${formatNum(Number(lluvia30[0].mm), 0)} mm`} detalle={`Insumos aplicados: ${formatColones(gasto30[0].total)}`} />
+        <Stat icono={CheckCircle2} etiqueta="Listos para pastoreo" ayuda="Potreros que cumplieron su descanso y no tienen tiempo de espera" valor={resumen?.totales.listos ?? cuenta("listo")} detalle={`${cuenta("en_descanso")} en descanso · ${plural(cuenta("ocupado"), "ocupado")}`} />
+        <Stat icono={Hourglass} tono="warning" etiqueta="En espera por aplicación" ayuda="Potreros bloqueados por el tiempo de reingreso de un producto" valor={resumen?.totales.enEspera ?? cuenta("en_espera")} detalle={proximas.length ? `${proximas.length} se liberan esta semana` : "Sin liberaciones próximas"} />
+        <Stat icono={Gauge} tono="sky" etiqueta={`Carga animal (UA/${unidadTasa(u)})`} ayuda="Unidades animales (450 kg de peso vivo) por área pastoreable" valor={formatNum(carga, 2)} detalle={`${formatNum(uaTotal, 1)} UA en ${formatArea(areaTotal, u, 1)} pastoreables`} />
+        <Stat icono={CloudRain} tono="accent" etiqueta="Lluvia, últimos 30 días" ayuda="Del pluviómetro de la finca" valor={`${formatNum(Number(lluvia30[0].mm), 0)} mm`} detalle={`Insumos aplicados: ${formatColones(gasto30[0].total)}`} />
       </div>
 
       {alertas.length > 0 && (
@@ -235,7 +235,7 @@ export default async function Inicio({ params }: PageProps<"/app/[slug]">) {
       })()}
 
       {resumenModulos.length > 0 && (
-        <Card titulo="Módulos por hato" icono={Layers3} className="mt-6" acciones={<Link href={`/app/${slug}/potreros`} className="btn-ghost">Gestionar <ArrowRight className="size-4" aria-hidden /></Link>}>
+        <Card titulo="Módulos por hato" ayuda="Grupos de potreros por hato: cada lote rota dentro de su módulo" icono={Layers3} className="mt-6" acciones={<Link href={`/app/${slug}/potreros`} className="btn-ghost">Gestionar <ArrowRight className="size-4" aria-hidden /></Link>}>
           <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3" data-testid="modulos">
             {resumenModulos.map((r) => (
               <li key={r.m.id} className="rounded-xl border border-border p-3" style={{ borderLeft: `4px solid ${r.m.color}` }}>
@@ -265,7 +265,7 @@ export default async function Inicio({ params }: PageProps<"/app/[slug]">) {
       )}
 
       <div className="mt-6 grid gap-4 lg:grid-cols-3">
-        <Card titulo="Estado de potreros" icono={MapIcon} className="lg:col-span-2" acciones={<Link href={`/app/${slug}/mapa`} className="btn-ghost">Ver mapa <ArrowRight className="size-4" aria-hidden /></Link>}>
+        <Card titulo="Estado de potreros" ayuda="Cuántos potreros están listos, en descanso, en espera u ocupados" icono={MapIcon} className="lg:col-span-2" acciones={<Link href={`/app/${slug}/mapa`} className="btn-ghost">Ver mapa <ArrowRight className="size-4" aria-hidden /></Link>}>
           <ul className="grid gap-2 sm:grid-cols-2">
             {potreros.map((p) => (
               <li key={p.id}>
@@ -282,7 +282,7 @@ export default async function Inicio({ params }: PageProps<"/app/[slug]">) {
         </Card>
 
         <div className="space-y-4">
-          <Card titulo="Siguiente pastoreo sugerido" icono={Lightbulb}>
+          <Card titulo="Siguiente pastoreo sugerido" ayuda="Para cada lote, el potrero listo con más forraje dentro de su módulo" icono={Lightbulb}>
             {sugeridos.length === 0 ? (
               <p className="text-sm text-muted">Ningún potrero ha completado su descanso todavía.</p>
             ) : (
@@ -311,7 +311,7 @@ export default async function Inicio({ params }: PageProps<"/app/[slug]">) {
             )}
           </Card>
 
-          <Card titulo="Próximas liberaciones" icono={Clock}>
+          <Card titulo="Próximas liberaciones" ayuda="Potreros que terminan su tiempo de espera en los próximos días" icono={Clock}>
             {proximas.length === 0 ? (
               <p className="text-sm text-muted">No hay potreros que se liberen en los próximos 7 días.</p>
             ) : (
@@ -326,7 +326,7 @@ export default async function Inicio({ params }: PageProps<"/app/[slug]">) {
             )}
           </Card>
 
-          <Card titulo="Últimas aplicaciones" icono={Sprout}>
+          <Card titulo="Últimas aplicaciones" ayuda="Lo último que se aplicó en la ganadería" icono={Sprout}>
             {recientes.length === 0 ? (
               <Vacio icono={Sprout} titulo="Sin aplicaciones" texto="Registra abonos, foliares o herbicidas." />
             ) : (

@@ -92,6 +92,13 @@
       "when": 1795666014626,
       "tag": "0012_unidad_m2",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796169033770,
+      "tag": "0013_clima_tipos_pasto",
+      "breakpoints": true
     }
   ]
 }

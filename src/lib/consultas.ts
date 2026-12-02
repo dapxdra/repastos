@@ -2,8 +2,27 @@ import "server-only";
 import { eq, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { longitudM } from "@/lib/franja";
-import { areaAprovechable, calcularEstado, fechaISOEnCR, hoyCR, sumarDias, type EstadoCalculado, type TipoZona } from "@/lib/dominio";
-import { LAMINA_RIEGO_MM, calibracionAltura, estimarPotrero, parametrosPasto, prioridad, residuoSalida, puntajePrioridad, regimenSugerido, tasaEntreAforos, type ContextoClima, type EstadoSalida, type Estimacion, type Prioridad } from "@/lib/forraje";
+import { PASTOS_CR, areaAprovechable, calcularEstado, fechaISOEnCR, hoyCR, sumarDias, type EstadoCalculado, type TipoZona } from "@/lib/dominio";
+import {
+  LAMINA_RIEGO_MM,
+  calibracionAltura,
+  estimarPotrero,
+  mapaTiposPasto,
+  parametrosPasto,
+  predecir,
+  prioridad,
+  residuoSalida,
+  puntajePrioridad,
+  regimenSugerido,
+  tasaEntreAforos,
+  type ContextoClima,
+  type EstadoSalida,
+  type Estimacion,
+  type Prediccion,
+  type Prioridad,
+  type TiposPropios,
+} from "@/lib/forraje";
+import { asegurarClima, climaGuardado, type ClimaFinca } from "@/lib/clima";
 
 export type OpcionesPotreros = { geometria?: boolean };
 
@@ -189,14 +208,30 @@ export async function zonasDeOrg(orgId: string): Promise<Zona[]> {
 
 // ───────────── Forraje (cobertura estimada, prioridad) ─────────────
 
-export type PotreroForraje = PotreroConEstado & { est: Estimacion; prioridad: Prioridad; puntaje: number };
+export type PotreroForraje = PotreroConEstado & { est: Estimacion; prioridad: Prioridad; puntaje: number; pred: Prediccion };
 
-export type Clima = ContextoClima & { fincaId: string; regimenEsSugerido: boolean };
+export type Clima = ContextoClima & {
+  fincaId: string;
+  regimenEsSugerido: boolean;
+  /** Días con dato del pluviómetro de la finca (los demás salen del clima descargado) */
+  diasPluviometro: number;
+  /** Clima diario descargado de internet (null si la finca aún no tiene ubicación en el mapa) */
+  descargado: ClimaFinca | null;
+};
 
-/** Clima de cada finca: altitud, régimen de lluvia y pluviómetro de los últimos 6 meses. */
+/**
+ * Clima de cada finca: altitud, régimen de lluvia, pluviómetro de los últimos 6 meses y el clima diario
+ * descargado de internet (temperatura, lluvia, evapotranspiración y pronóstico de 16 días).
+ */
 export async function climasDeOrg(orgId: string): Promise<Map<string, Clima>> {
   const desde = sumarDias(hoyCR(), -200);
-  const [fincas, lluvias] = await Promise.all([
+  try {
+    await asegurarClima(orgId);
+  } catch (e) {
+    // Sin internet o sin servicio: el modelo sigue con la estacionalidad de la zona
+    console.warn("No se pudo actualizar el clima:", e);
+  }
+  const [fincas, lluvias, descargado] = await Promise.all([
     db
       .select({ id: schema.fincas.id, provincia: schema.fincas.provincia, canton: schema.fincas.canton, altitud: schema.fincas.altitudMsnm, regimen: schema.fincas.regimenLluvia })
       .from(schema.fincas)
@@ -204,6 +239,7 @@ export async function climasDeOrg(orgId: string): Promise<Map<string, Clima>> {
     db.execute<{ finca_id: string; fecha: string; mm: string }>(
       sql`select finca_id, fecha::text as fecha, mm from lluvias where org_id = ${orgId} and fecha >= ${desde}::date`,
     ),
+    climaGuardado(orgId, desde),
   ]);
   const porFinca = new Map<string, Map<string, number>>();
   for (const l of lluvias.rows) {
@@ -211,18 +247,77 @@ export async function climasDeOrg(orgId: string): Promise<Map<string, Clima>> {
     porFinca.get(l.finca_id)!.set(l.fecha, Number(l.mm));
   }
   return new Map(
-    fincas.map((f) => [
-      f.id,
-      {
-        fincaId: f.id,
-        // Sin altitud se asume una finca de bajura media (300 msnm)
-        altitudMsnm: f.altitud ?? 300,
-        regimen: f.regimen ?? regimenSugerido(f.provincia, f.canton),
-        regimenEsSugerido: f.regimen == null,
-        lluvia: porFinca.get(f.id),
-      },
-    ]),
+    fincas.map((f) => {
+      const manual = porFinca.get(f.id);
+      const web = descargado.get(f.id) ?? null;
+      // Lluvia: la descargada día a día y, encima, la del pluviómetro donde haya dato
+      let lluvia = manual;
+      let meteo: ContextoClima["meteo"];
+      if (web?.dias.size) {
+        lluvia = new Map();
+        const temp = new Map<string, number>();
+        const eto = new Map<string, number>();
+        for (const [fecha, d] of web.dias) {
+          if (d.lluvia != null) lluvia.set(fecha, d.lluvia);
+          if (d.tMax != null && d.tMin != null) temp.set(fecha, (d.tMax + d.tMin) / 2);
+          if (d.eto != null) eto.set(fecha, d.eto);
+        }
+        for (const [fecha, mm] of manual ?? []) lluvia.set(fecha, mm);
+        if (web.elevacionRef != null && web.hasta) meteo = { temp, eto, elevacionRef: web.elevacionRef, hasta: web.hasta };
+      }
+      return [
+        f.id,
+        {
+          fincaId: f.id,
+          // Sin altitud se asume una finca de bajura media (300 msnm)
+          altitudMsnm: f.altitud ?? 300,
+          regimen: f.regimen ?? regimenSugerido(f.provincia, f.canton),
+          regimenEsSugerido: f.regimen == null,
+          lluvia,
+          meteo,
+          diasPluviometro: manual?.size ?? 0,
+          descargado: web,
+        },
+      ];
+    }),
   );
+}
+
+// ───────────── Tipos de pasto ─────────────
+
+export type TipoPastoOpcion = { nombre: string; base: string | null; propio: boolean; id?: string };
+
+/**
+ * Lista de tipos de pasto para elegir: los de referencia de CR, los agregados por la ganadería
+ * y los que ya tienen sus potreros aunque no estén en ninguna lista (nombres viejos o importados).
+ */
+export async function tiposPastoDeOrg(orgId: string): Promise<{ opciones: TipoPastoOpcion[]; propios: TiposPropios }> {
+  const [propios, usados] = await Promise.all([
+    db
+      .select({ id: schema.tiposPasto.id, nombre: schema.tiposPasto.nombre, base: schema.tiposPasto.base })
+      .from(schema.tiposPasto)
+      .where(eq(schema.tiposPasto.orgId, orgId))
+      .orderBy(schema.tiposPasto.nombre),
+    db.execute<{ tipo_pasto: string }>(sql`select distinct tipo_pasto from potreros where org_id = ${orgId} and tipo_pasto is not null and tipo_pasto <> ''`),
+  ]);
+  const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+  const vistos = new Set<string>();
+  const opciones: TipoPastoOpcion[] = [];
+  for (const nombre of PASTOS_CR) {
+    vistos.add(norm(nombre));
+    opciones.push({ nombre, base: null, propio: false });
+  }
+  for (const t of propios) {
+    if (vistos.has(norm(t.nombre))) continue;
+    vistos.add(norm(t.nombre));
+    opciones.push({ nombre: t.nombre, base: t.base, propio: true, id: t.id });
+  }
+  for (const { tipo_pasto } of usados.rows) {
+    if (vistos.has(norm(tipo_pasto))) continue;
+    vistos.add(norm(tipo_pasto));
+    opciones.push({ nombre: tipo_pasto, base: null, propio: false });
+  }
+  return { opciones, propios: mapaTiposPasto(propios) };
 }
 
 /** Tasa de crecimiento medida entre los dos últimos aforos de cada potrero (si no hubo pastoreo entre ambos). */
@@ -253,14 +348,14 @@ async function tasasMedidas(orgId: string) {
  * Calibración de la regla de altura de la ganadería: compara los aforos con kg medido (cuadro de corte o plato)
  * y altura con lo que predice la ecuación de cada especie. Usa los últimos 365 días.
  */
-export async function calibracionAlturaOrg(orgId: string) {
+export async function calibracionAlturaOrg(orgId: string, propios?: TiposPropios) {
   const { rows } = await db.execute<{ kg: string; cm: string; tipo_pasto: string | null }>(sql`
     select a.kg_ms_ha as kg, a.altura_cm as cm, p.tipo_pasto
       from aforos a join potreros p on p.id = a.potrero_id
      where a.org_id = ${orgId} and a.metodo in ('cuadro_corte', 'plato') and a.altura_cm > 0
        and a.fecha >= current_date - 365
      order by a.fecha desc limit 60`);
-  return calibracionAltura(rows.map((r) => ({ kg: Number(r.kg), cm: Number(r.cm), p: parametrosPasto(r.tipo_pasto) })));
+  return calibracionAltura(rows.map((r) => ({ kg: Number(r.kg), cm: Number(r.cm), p: parametrosPasto(r.tipo_pasto, propios) })));
 }
 
 /**
@@ -294,14 +389,16 @@ async function aguaYNitrogeno(orgId: string, hoy: string) {
 /** Potreros con su estado, cobertura estimada hoy, proyección y prioridad de pastoreo. */
 export async function potrerosConForraje(orgId: string, opciones: OpcionesPotreros = {}) {
   const hoy = hoyCR();
+  const { propios } = await tiposPastoDeOrg(orgId);
   const [potreros, climas, tasas, factorAltura, extra] = await Promise.all([
     potrerosConEstado(orgId, opciones),
     climasDeOrg(orgId),
     tasasMedidas(orgId),
-    calibracionAlturaOrg(orgId),
+    calibracionAlturaOrg(orgId, propios),
     aguaYNitrogeno(orgId, hoy),
   ]);
   const conForraje: PotreroForraje[] = potreros.map((p) => {
+    const parametros = parametrosPasto(p.tipoPasto, propios);
     const finca = climas.get(p.fincaId) ?? { altitudMsnm: 300, regimen: "intermedio" as const };
     // Contexto propio: altitud del potrero, su riego y su nitrógeno (la lluvia es la de la finca)
     const clima: ContextoClima = {
@@ -314,10 +411,11 @@ export async function potrerosConForraje(orgId: string, opciones: OpcionesPotrer
     const est = estimarPotrero(
       {
         tipoPasto: p.tipoPasto,
+        parametros,
         estado: p.estado,
         aforo: p.ultimoAforo,
         ultimaSalida: p.ultimaSalidaFecha,
-        residuoUltimaSalida: p.salida ? residuoSalida(parametrosPasto(p.tipoPasto), p.salida, factorAltura) : null,
+        residuoUltimaSalida: p.salida ? residuoSalida(parametros, p.salida, factorAltura) : null,
         ocupadoDesde: p.ocupadoDesdeFecha,
         diasOcupacionObjetivo: p.diasOcupacionObjetivo,
         tasaMedida: tasas.get(p.id) ?? null,
@@ -325,7 +423,8 @@ export async function potrerosConForraje(orgId: string, opciones: OpcionesPotrer
       clima,
       hoy,
     );
-    return { ...p, est, prioridad: prioridad(p.estado, est), puntaje: puntajePrioridad(p.estado, est) };
+    const pred = predecir(est, { estado: p.estado, ocupadoDesde: p.ocupadoDesdeFecha, diasOcupacionObjetivo: p.diasOcupacionObjetivo, liberacion: p.liberacion }, hoy);
+    return { ...p, est, prioridad: prioridad(p.estado, est), puntaje: puntajePrioridad(p.estado, est), pred };
   });
-  return { potreros: conForraje, climas };
+  return { potreros: conForraje, climas, propios };
 }

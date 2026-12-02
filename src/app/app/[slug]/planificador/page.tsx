@@ -208,7 +208,7 @@ export default async function Planificador({ params, searchParams }: PageProps<"
         </div>
 
         <div className="space-y-4">
-          <Card titulo="Demanda del lote" icono={Beef}>
+          <Card titulo="Demanda del lote" ayuda="Lo que come el lote por día, de pasto y de suplemento" icono={Beef}>
             {modulo && <ModuloChip modulo={modulo} className="mb-2" />}
             <dl className="grid grid-cols-2 gap-3 text-sm">
               <div><dt className="text-xs text-muted">Animales</dt><dd className="num font-semibold">{lote.cabezas} · {CATEGORIAS_LOTE[lote.categoria as CategoriaLote].label}</dd></div>
@@ -225,7 +225,7 @@ export default async function Planificador({ params, searchParams }: PageProps<"
           </Card>
 
           {esOperador && (
-            <Card titulo="Plan automático" icono={Wand2}>
+            <Card titulo="Plan automático" ayuda="Arma el orden de pastoreo con la prioridad y la predicción de cada potrero" icono={Wand2}>
               <ActionForm action={generarPlanLote.bind(null, slug, lote.id)}>
                 <Field label="Ordenar por" name="metodo">
                   <select className="input" defaultValue="forraje">
@@ -247,7 +247,7 @@ export default async function Planificador({ params, searchParams }: PageProps<"
           )}
 
           {esOperador && (candidatos.length > 0 || otros.length > 0) && (
-            <Card titulo="Agregar potrero" icono={Plus}>
+            <Card titulo="Agregar potrero" ayuda="Suma un potrero al plan del lote en el orden que elijas" icono={Plus}>
               <ActionForm action={agregarAlPlan.bind(null, slug, lote.id)} className="grid grid-cols-[1fr_88px] gap-3">
                 <Field label="Potrero" name="potreroId" className="col-span-2">
                   <select className="input">

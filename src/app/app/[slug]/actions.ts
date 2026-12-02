@@ -8,10 +8,11 @@ import { redirect } from "next/navigation";
 import { ErrorUsuario, idValido, puede, requireOrg, verificarLimite } from "@/lib/tenant";
 import { borrarObjeto, subirObjeto, tipoContenidoSeguro } from "@/lib/storage";
 import { datos, ejecutar, jsonSeguro, v, type Resultado } from "@/lib/acciones";
-import { COLORES_MODULO, modulosIniciales, TIPOS_ZONA, TIPOS_ZONA_IDS, UNIDADES_AREA, aHectareas, areaAprovechable, diasEntre, dosisPorHa, fechaCR, hoyCR, loteDeOrdeno, sumarDias } from "@/lib/dominio";
+import { COLORES_MODULO, PASTOS_CR, modulosIniciales, TIPOS_ZONA, TIPOS_ZONA_IDS, UNIDADES_AREA, aHectareas, areaAprovechable, diasEntre, dosisPorHa, fechaCR, hoyCR, loteDeOrdeno, sumarDias } from "@/lib/dominio";
 import { recalcularExcluidas } from "@/lib/area-excluida";
-import { calibracionAlturaOrg, potrerosConForraje } from "@/lib/consultas";
-import { kgDesdeAltura, parametrosPasto } from "@/lib/forraje";
+import { calibracionAlturaOrg, potrerosConForraje, tiposPastoDeOrg } from "@/lib/consultas";
+import { ESPECIES_BASE, kgDesdeAltura, normalizarPasto, parametrosPasto } from "@/lib/forraje";
+import { altitudDePotreros, altitudFincasDesdeMapa } from "@/lib/clima";
 import { nivelPlaga } from "@/lib/plagas";
 import { generarPlan } from "@/lib/plan";
 import { retirosLechePorPotrero } from "@/lib/inocuidad";
@@ -206,20 +207,28 @@ export async function crearPotrero(slug: string, _p: Resultado, fd: FormData) {
       : d.area != null
         ? aHectareas(d.area, org.unidadArea)
         : undefined;
-    await db.insert(schema.potreros).values({
-      orgId: org.id,
-      fincaId: d.fincaId,
-      nombre: d.nombre,
-      moduloId,
-      tipoPasto: d.tipoPasto,
-      areaHa: areaHa?.toFixed(6),
-      diasDescansoObjetivo: d.diasDescanso,
-      diasOcupacionObjetivo: d.diasOcupacion,
-      geometria: d.geometria,
-    });
-    if (d.geometria) await recalcularExcluidas(db, org.id, [d.fincaId]);
+    const [nuevo] = await db
+      .insert(schema.potreros)
+      .values({
+        orgId: org.id,
+        fincaId: d.fincaId,
+        nombre: d.nombre,
+        moduloId,
+        tipoPasto: d.tipoPasto,
+        areaHa: areaHa?.toFixed(6),
+        diasDescansoObjetivo: d.diasDescanso,
+        diasOcupacionObjetivo: d.diasOcupacion,
+        geometria: d.geometria,
+      })
+      .returning({ id: schema.potreros.id });
+    let alt = 0;
+    if (d.geometria) {
+      await recalcularExcluidas(db, org.id, [d.fincaId]);
+      // La altitud sale del modelo de elevación en la zona del potrero
+      alt = await altitudDePotreros(org.id, [{ id: nuevo.id, geometria: d.geometria }]);
+    }
     rev(slug);
-    return `Potrero "${d.nombre}" creado`;
+    return `Potrero "${d.nombre}" creado${alt ? " con su altitud" : ""}`;
   });
 }
 
@@ -284,33 +293,31 @@ export async function calcularAltitudes(slug: string, _p: Resultado, fd: FormDat
       .from(schema.potreros)
       .where(and(eq(schema.potreros.orgId, org.id), sql`${schema.potreros.geometria} is not null`, todos ? sql`true` : isNull(schema.potreros.altitudMsnm)));
     if (!potreros.length) return todos ? "No hay potreros dibujados en el mapa." : "Todos los potreros dibujados ya tienen altitud.";
-
-    const centro = (g: Pol) => {
-      const anillo = g.coordinates[0].slice(0, -1);
-      return [anillo.reduce((s, c) => s + c[0], 0) / anillo.length, anillo.reduce((s, c) => s + c[1], 0) / anillo.length];
-    };
+    // Por tandas para no pasarse del tiempo de la acción en fincas grandes
     let n = 0;
-    for (let i = 0; i < potreros.length; i += 100) {
-      const lote = potreros.slice(i, i + 100);
-      const puntos = lote.map((p) => centro(p.geometria!));
-      const url = `https://api.open-meteo.com/v1/elevation?latitude=${puntos.map((c) => c[1].toFixed(5)).join(",")}&longitude=${puntos.map((c) => c[0].toFixed(5)).join(",")}`;
-      let elevacion: number[];
-      try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(10_000), cache: "no-store" });
-        if (!res.ok) throw new Error(String(res.status));
-        elevacion = ((await res.json()) as { elevation: number[] }).elevation;
-      } catch {
-        throw new ErrorUsuario(n ? `Se calcularon ${n} potreros; el servicio de elevación no respondió para el resto. Intenta de nuevo.` : "El servicio de elevación no respondió. Intenta más tarde.");
-      }
-      for (const [k, p] of lote.entries()) {
-        const msnm = elevacion[k];
-        if (typeof msnm !== "number" || !Number.isFinite(msnm) || msnm < 0 || msnm > 4000) continue;
-        await db.update(schema.potreros).set({ altitudMsnm: Math.round(msnm) }).where(and(eq(schema.potreros.id, p.id), eq(schema.potreros.orgId, org.id)));
-        n++;
-      }
-    }
+    for (let i = 0; i < potreros.length; i += 60) n += await altitudDePotreros(org.id, potreros.slice(i, i + 60));
+    if (n === 0) throw new ErrorUsuario("El servicio de elevación no respondió. Intenta más tarde.");
     rev(slug);
-    return `Altitud calculada para ${n} potrero${n === 1 ? "" : "s"}`;
+    return `Altitud calculada para ${n} potrero${n === 1 ? "" : "s"}${n < potreros.length ? `; faltaron ${potreros.length - n}, intenta de nuevo` : ""}`;
+  });
+}
+
+/** Altitud de una finca a partir de sus potreros dibujados (promedio ponderado por área). */
+export async function altitudFincaDesdeMapa(slug: string, fincaId: string, _p: Resultado) {
+  return ejecutar(async () => {
+    const { org } = await requireOrg(slug, "administrador");
+    idValido(fincaId);
+    await deLaOrg(schema.fincas, fincaId, org.id);
+    const sinAltitud = await db
+      .select({ id: schema.potreros.id, geometria: schema.potreros.geometria })
+      .from(schema.potreros)
+      .where(and(eq(schema.potreros.orgId, org.id), eq(schema.potreros.fincaId, fincaId), sql`${schema.potreros.geometria} is not null`, isNull(schema.potreros.altitudMsnm)));
+    for (let i = 0; i < sinAltitud.length; i += 60) await altitudDePotreros(org.id, sinAltitud.slice(i, i + 60));
+    await altitudFincasDesdeMapa(org.id, true);
+    const [f] = await db.select({ altitud: schema.fincas.altitudMsnm }).from(schema.fincas).where(and(eq(schema.fincas.id, fincaId), eq(schema.fincas.orgId, org.id)));
+    rev(slug);
+    if (f?.altitud == null) throw new ErrorUsuario("Dibuja o importa potreros en el mapa para calcular la altitud de la finca.");
+    return `Altitud de la finca: ${f.altitud} msnm (promedio de sus potreros)`;
   });
 }
 
@@ -327,14 +334,78 @@ export async function guardarGeometria(slug: string, potreroId: string, geojson:
       .where(and(eq(schema.potreros.id, potreroId), eq(schema.potreros.orgId, org.id)))
       .returning({ fincaId: schema.potreros.fincaId });
     await recalcularExcluidas(db, org.id, [p.fincaId]);
+    await altitudDePotreros(org.id, [{ id: potreroId, geometria: g }]);
     rev(slug);
     return "Límite del potrero guardado";
   });
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Tablas con historial de un potrero. */
+const TABLAS_HISTORIAL = ["pastoreos", "aforos", "aplicaciones", "eventos", "monitoreos_plaga", "plan_pastoreo", "archivos"] as const;
+
 /**
- * Importa polígonos leídos de un archivo (KML, KMZ, GeoJSON, Shapefile, GPX).
- * Cada elemento crea un potrero nuevo o reemplaza el límite de uno existente.
+ * Une potreros: todo el historial de `desde` pasa a `hacia` (pastoreos, aforos, aplicaciones, labores, plagas,
+ * plan, archivos y análisis de suelo). Si quedan dos pastoreos abiertos del mismo lote se cierra el más viejo,
+ * y en el plan queda una sola visita por lote.
+ */
+async function unirHistorial(tx: Tx, orgId: string, desde: string[], hacia: string) {
+  if (!desde.length) return;
+  const lista = sql.join(desde.map((id) => sql`${id}::uuid`), sql`, `);
+  for (const t of TABLAS_HISTORIAL) {
+    await tx.execute(sql`update ${sql.identifier(t)} set potrero_id = ${hacia}::uuid where org_id = ${orgId} and potrero_id in (${lista})`);
+  }
+  for (const id of desde) {
+    await tx.execute(sql`
+      update analisis_suelo set potrero_ids = array(select distinct x from unnest(array_replace(potrero_ids, ${id}::uuid, ${hacia}::uuid)) as x)
+       where org_id = ${orgId} and ${id}::uuid = any(potrero_ids)`);
+  }
+  await tx.execute(sql`
+    update pastoreos p set fecha_salida = (
+             select min(q.fecha_entrada) from pastoreos q
+              where q.potrero_id = p.potrero_id and q.lote_id = p.lote_id and q.fecha_salida is null and q.fecha_entrada > p.fecha_entrada)
+     where p.org_id = ${orgId} and p.potrero_id = ${hacia}::uuid and p.fecha_salida is null
+       and exists (select 1 from pastoreos q where q.potrero_id = p.potrero_id and q.lote_id = p.lote_id and q.fecha_salida is null and q.fecha_entrada > p.fecha_entrada)`);
+  await tx.execute(sql`
+    delete from plan_pastoreo a using plan_pastoreo b
+     where a.org_id = ${orgId} and a.potrero_id = ${hacia}::uuid and b.potrero_id = a.potrero_id and b.lote_id = a.lote_id
+       and (a.orden > b.orden or (a.orden = b.orden and a.id > b.id))`);
+}
+
+/**
+ * Potrero que salió de dividir otro: copia lo que define su estado y sus restricciones —pastoreos (los abiertos
+ * quedan cerrados hoy), aforos y aplicaciones con su tiempo de espera— y lo suma a los análisis de suelo del original.
+ * Cantidades y costos de las aplicaciones se reparten por área (`fraccion`) para no contarlos dos veces.
+ * Las labores, archivos y notas se quedan en el potrero original.
+ */
+async function copiarHistorial(tx: Tx, orgId: string, desde: string, hacia: string, fraccion: number) {
+  const f = fraccion.toFixed(6);
+  await tx.execute(sql`
+    insert into pastoreos (org_id, potrero_id, lote_id, cabezas, fecha_entrada, fecha_salida, estado_salida, altura_salida_cm, notas)
+    select org_id, ${hacia}::uuid, lote_id, cabezas, fecha_entrada, coalesce(fecha_salida, now()), estado_salida, altura_salida_cm, notas
+      from pastoreos where org_id = ${orgId} and potrero_id = ${desde}::uuid`);
+  await tx.execute(sql`
+    insert into aforos (org_id, potrero_id, fecha, metodo, kg_ms_ha, altura_cm, hojas)
+    select org_id, ${hacia}::uuid, fecha, metodo, kg_ms_ha, altura_cm, hojas from aforos where org_id = ${orgId} and potrero_id = ${desde}::uuid`);
+  await tx.execute(sql`
+    insert into aplicaciones (org_id, grupo_id, potrero_id, producto_id, fecha, dosis_por_ha, cantidad_total, metodo, costo_total, reingreso_dias, fecha_liberacion, responsable, notas, creado_por)
+    select org_id, grupo_id, ${hacia}::uuid, producto_id, fecha, dosis_por_ha, round(cantidad_total * ${f}::numeric, 3), metodo, round(costo_total * ${f}::numeric, 2),
+           reingreso_dias, fecha_liberacion, responsable, notas, creado_por
+      from aplicaciones where org_id = ${orgId} and potrero_id = ${desde}::uuid`);
+  await tx.execute(sql`
+    update analisis_suelo set potrero_ids = array_append(potrero_ids, ${hacia}::uuid)
+     where org_id = ${orgId} and ${desde}::uuid = any(potrero_ids) and not (${hacia}::uuid = any(potrero_ids))`);
+}
+
+/**
+ * Importa polígonos leídos de un archivo (KML, KMZ, GeoJSON, Shapefile, GPX), también encima del mapa actual.
+ * Cada elemento crea un potrero nuevo, reemplaza el límite de uno existente (conserva todo su historial) o queda
+ * como área no pastoreable. Además:
+ * - `absorbe`: potreros que quedaron dentro de uno del archivo (se unieron): su historial pasa a ese y se borran.
+ * - `copiaDe`: el nuevo salió de dividir un potrero: hereda su módulo, pasto, objetivos e historial.
+ * - `quitar`: potreros que ya no están en el archivo: quedan sin límite dibujado o se eliminan.
+ * - `zonasReemplazadas`: áreas no pastoreables viejas que el archivo trae otra vez (se borran para no descontar dos veces).
  */
 export async function importarPotreros(slug: string, payload: string): Promise<Resultado> {
   return ejecutar(async () => {
@@ -356,11 +427,17 @@ export async function importarPotreros(slug: string, payload: string): Promise<R
                 anchoM: anchoM().optional(),
                 potreroId: z.uuid().nullable(),
                 zona: z.enum(TIPOS_ZONA_IDS).nullable().default(null),
+                absorbe: z.array(z.uuid()).max(500).default([]),
+                copiaDe: z.uuid().nullable().default(null),
               })
-              .refine((i) => (i.eje ? i.anchoM != null && i.zona != null && !i.potreroId : i.geometria != null), "Falta la geometría o el ancho de la línea"),
+              .refine((i) => (i.eje ? i.anchoM != null && i.zona != null && !i.potreroId : i.geometria != null), "Falta la geometría o el ancho de la línea")
+              .refine((i) => !i.absorbe.length || (i.potreroId && !i.zona), "Solo un potrero existente puede absorber a otros")
+              .refine((i) => !i.copiaDe || (!i.potreroId && !i.zona), "Solo un potrero nuevo puede heredar de otro"),
           )
           .min(1, "Selecciona al menos un polígono.")
           .max(500, "Importa como máximo 500 polígonos a la vez."),
+        quitar: z.array(z.object({ potreroId: z.uuid(), accion: z.enum(["sin_limite", "eliminar"]) })).max(5000).default([]),
+        zonasReemplazadas: z.array(z.uuid()).max(5000).default([]),
       })
       .safeParse(jsonSeguro(payload));
     if (!r.success) {
@@ -383,25 +460,62 @@ export async function importarPotreros(slug: string, payload: string): Promise<R
     await deLaOrg(schema.fincas, d.fincaId, org.id);
     const moduloId = await moduloValido(d.moduloId, org.id);
 
-    const destinos = [...new Set(d.items.flatMap((i) => (i.potreroId ? [i.potreroId] : [])))];
-    if (destinos.length) {
-      const propios = await db
-        .select({ id: schema.potreros.id })
-        .from(schema.potreros)
-        .where(and(eq(schema.potreros.orgId, org.id), inArray(schema.potreros.id, destinos)));
-      if (propios.length !== destinos.length) throw new ErrorUsuario("Algún potrero de destino no pertenece a esta ganadería.");
-      if (destinos.length !== d.items.filter((i) => i.potreroId).length) {
-        throw new ErrorUsuario("Dos polígonos apuntan al mismo potrero existente.");
-      }
+    // ── Cada potrero existente cumple un solo papel: destino, absorbido, original de una división o quitado
+    const destinos = d.items.flatMap((i) => (i.potreroId ? [i.potreroId] : []));
+    const absorbidos = d.items.flatMap((i) => i.absorbe);
+    const originales = [...new Set(d.items.flatMap((i) => (i.copiaDe ? [i.copiaDe] : [])))];
+    const quitados = d.quitar.map((q) => q.potreroId);
+    if (new Set(destinos).size !== destinos.length) throw new ErrorUsuario("Dos polígonos apuntan al mismo potrero existente.");
+    if (new Set(absorbidos).size !== absorbidos.length) throw new ErrorUsuario("Un potrero no puede unirse a dos polígonos a la vez.");
+    const choque = (a: string[], b: string[]) => a.some((x) => b.includes(x));
+    if (choque(absorbidos, destinos) || choque(absorbidos, originales)) throw new ErrorUsuario("Un potrero que se une a otro no puede actualizarse ni dividirse en la misma importación.");
+    if (choque(quitados, [...destinos, ...absorbidos, ...originales])) throw new ErrorUsuario("Un potrero que se quita no puede usarse en otra fila.");
+    const referidos = [...new Set([...destinos, ...absorbidos, ...originales, ...quitados])];
+    const previos = referidos.length
+      ? await db
+          .select({
+            id: schema.potreros.id,
+            fincaId: schema.potreros.fincaId,
+            areaHa: schema.potreros.areaHa,
+            moduloId: schema.potreros.moduloId,
+            tipoPasto: schema.potreros.tipoPasto,
+            diasDescanso: schema.potreros.diasDescansoObjetivo,
+            diasOcupacion: schema.potreros.diasOcupacionObjetivo,
+            altitud: schema.potreros.altitudMsnm,
+          })
+          .from(schema.potreros)
+          .where(and(eq(schema.potreros.orgId, org.id), inArray(schema.potreros.id, referidos)))
+      : [];
+    if (previos.length !== referidos.length) throw new ErrorUsuario("Algún potrero ya no existe en esta ganadería. Recarga el mapa y vuelve a importar.");
+    const previo = new Map(previos.map((p) => [p.id, p]));
+    if (d.zonasReemplazadas.length) {
+      const zs = await db
+        .select({ id: schema.zonas.id })
+        .from(schema.zonas)
+        .where(and(eq(schema.zonas.orgId, org.id), inArray(schema.zonas.id, d.zonasReemplazadas)));
+      if (zs.length !== new Set(d.zonasReemplazadas).size) throw new ErrorUsuario("Alguna área no pastoreable ya no existe. Recarga el mapa.");
     }
 
-    const ha = (g: { type: "Polygon"; coordinates: number[][][] }) =>
-      (turfArea({ type: "Feature", geometry: g, properties: {} }) / 10_000).toFixed(6);
+    const haNum = (g: Pol) => turfArea({ type: "Feature", geometry: g, properties: {} }) / 10_000;
+    const ha = (g: Pol) => haNum(g).toFixed(6);
     const zonasNuevas = d.items.filter((i) => i.zona);
     const nuevos = d.items.filter((i) => !i.potreroId && !i.zona);
     const existentes = d.items.filter((i) => i.potreroId && !i.zona);
     if (nuevos.length) await verificarLimite(org, "potreros", nuevos.length);
+
+    // Reparto por área de las piezas de cada potrero dividido (la que conserva el id también cuenta)
+    const piezas = new Map<string, number>();
+    for (const i of nuevos) if (i.copiaDe) piezas.set(i.copiaDe, (piezas.get(i.copiaDe) ?? 0) + haNum(i.geometria));
+    for (const i of existentes) if (piezas.has(i.potreroId!)) piezas.set(i.potreroId!, piezas.get(i.potreroId!)! + haNum(i.geometria));
+
+    const paraAltitud: { id: string; geometria: Pol }[] = [];
+    let unidos = 0;
+    let sinLimite = 0;
+    let eliminados = 0;
     await db.transaction(async (tx) => {
+      if (d.zonasReemplazadas.length) {
+        await tx.delete(schema.zonas).where(and(eq(schema.zonas.orgId, org.id), inArray(schema.zonas.id, d.zonasReemplazadas)));
+      }
       if (zonasNuevas.length) {
         await tx.insert(schema.zonas).values(
           zonasNuevas.map((i) => ({
@@ -415,42 +529,80 @@ export async function importarPotreros(slug: string, payload: string): Promise<R
           })),
         );
       }
-      if (nuevos.length) {
-        await tx.insert(schema.potreros).values(
-          nuevos.map((i) => ({
+      for (const i of nuevos) {
+        // Una pieza de un potrero dividido hereda lo suyo, salvo lo que se eligió para toda la importación
+        const madre = i.copiaDe ? previo.get(i.copiaDe)! : null;
+        const [p] = await tx
+          .insert(schema.potreros)
+          .values({
             orgId: org.id,
-            fincaId: d.fincaId,
+            fincaId: madre?.fincaId ?? d.fincaId,
             nombre: i.nombre,
-            moduloId,
-            tipoPasto: d.tipoPasto,
+            moduloId: moduloId ?? madre?.moduloId ?? null,
+            tipoPasto: d.tipoPasto ?? madre?.tipoPasto ?? null,
             areaHa: ha(i.geometria),
-            diasDescansoObjetivo: d.diasDescanso,
-            diasOcupacionObjetivo: d.diasOcupacion,
+            diasDescansoObjetivo: madre?.diasDescanso ?? d.diasDescanso,
+            diasOcupacionObjetivo: madre?.diasOcupacion ?? d.diasOcupacion,
+            altitudMsnm: madre?.altitud ?? null,
             geometria: i.geometria,
-          })),
-        );
+          })
+          .returning({ id: schema.potreros.id });
+        paraAltitud.push({ id: p.id, geometria: i.geometria });
+        if (madre) {
+          const total = piezas.get(madre.id)!;
+          // Si el original no se actualizó, la pieza se compara con su área anterior
+          const base = existentes.some((x) => x.potreroId === madre.id) ? total : Math.max(total, Number(madre.areaHa ?? 0));
+          await copiarHistorial(tx, org.id, madre.id, p.id, base > 0 ? haNum(i.geometria) / base : 0);
+        }
       }
       for (const i of existentes) {
+        // Lo que se aplicó al original se reparte con sus piezas
+        if (piezas.has(i.potreroId!)) {
+          const f = (haNum(i.geometria) / piezas.get(i.potreroId!)!).toFixed(6);
+          await tx.execute(sql`
+            update aplicaciones set cantidad_total = round(cantidad_total * ${f}::numeric, 3), costo_total = round(costo_total * ${f}::numeric, 2)
+             where org_id = ${org.id} and potrero_id = ${i.potreroId}::uuid`);
+        }
         await tx
           .update(schema.potreros)
-          .set({ geometria: i.geometria, areaHa: ha(i.geometria), ...(moduloId ? { moduloId } : {}) })
+          .set({ geometria: i.geometria, areaHa: ha(i.geometria), ...(moduloId ? { moduloId } : {}), ...(d.tipoPasto ? { tipoPasto: d.tipoPasto } : {}) })
           .where(and(eq(schema.potreros.id, i.potreroId!), eq(schema.potreros.orgId, org.id)));
+        paraAltitud.push({ id: i.potreroId!, geometria: i.geometria });
+        if (i.absorbe.length) {
+          await unirHistorial(tx, org.id, i.absorbe, i.potreroId!);
+          await tx.delete(schema.potreros).where(and(eq(schema.potreros.orgId, org.id), inArray(schema.potreros.id, i.absorbe)));
+          unidos += i.absorbe.length;
+        }
       }
-      const fincasTocadas = existentes.length
-        ? await tx
-            .selectDistinct({ fincaId: schema.potreros.fincaId })
-            .from(schema.potreros)
-            .where(and(eq(schema.potreros.orgId, org.id), inArray(schema.potreros.id, existentes.map((i) => i.potreroId!))))
-        : [];
-      await recalcularExcluidas(tx, org.id, [d.fincaId, ...fincasTocadas.map((x) => x.fincaId)]);
+      for (const q of d.quitar) {
+        if (q.accion === "eliminar") {
+          await tx.delete(schema.potreros).where(and(eq(schema.potreros.id, q.potreroId), eq(schema.potreros.orgId, org.id)));
+          eliminados++;
+        } else {
+          await tx
+            .update(schema.potreros)
+            .set({ geometria: null, areaExcluidaHa: "0" })
+            .where(and(eq(schema.potreros.id, q.potreroId), eq(schema.potreros.orgId, org.id)));
+          sinLimite++;
+        }
+      }
+      await recalcularExcluidas(tx, org.id, [d.fincaId, ...previos.map((p) => p.fincaId)]);
     });
+    // Altitud de los límites nuevos desde el modelo de elevación (si el servicio falla, se conserva la anterior)
+    for (let i = 0; i < paraAltitud.length; i += 60) await altitudDePotreros(org.id, paraAltitud.slice(i, i + 60));
     rev(slug);
+    const s = (n: number, sing: string, pl = `${sing}s`) => `${n} ${n === 1 ? sing : pl}`;
+    const divididos = nuevos.filter((i) => i.copiaDe).length;
     const partes = [
-      nuevos.length ? `${nuevos.length} potrero${nuevos.length === 1 ? "" : "s"} creado${nuevos.length === 1 ? "" : "s"}` : "",
-      existentes.length ? `${existentes.length} límite${existentes.length === 1 ? "" : "s"} actualizado${existentes.length === 1 ? "" : "s"}` : "",
-      zonasNuevas.length ? `${zonasNuevas.length} área${zonasNuevas.length === 1 ? "" : "s"} no pastoreable${zonasNuevas.length === 1 ? "" : "s"}` : "",
+      nuevos.length ? `${s(nuevos.length, "potrero creado", "potreros creados")}${divididos ? ` (${divididos} de divisiones, con su historial)` : ""}` : "",
+      existentes.length ? s(existentes.length, "límite actualizado", "límites actualizados") : "",
+      unidos ? `${s(unidos, "potrero unido", "potreros unidos")} a otro con su historial` : "",
+      zonasNuevas.length ? s(zonasNuevas.length, "área no pastoreable", "áreas no pastoreables") : "",
+      d.zonasReemplazadas.length ? `${s(d.zonasReemplazadas.length, "área vieja reemplazada", "áreas viejas reemplazadas")}` : "",
+      sinLimite ? `${s(sinLimite, "potrero quedó", "potreros quedaron")} sin límite` : "",
+      eliminados ? s(eliminados, "potrero eliminado", "potreros eliminados") : "",
     ].filter(Boolean);
-    return partes.length > 1 ? `${partes.slice(0, -1).join(", ")} y ${partes.at(-1)}` : partes[0];
+    return partes.length > 1 ? `${partes.slice(0, -1).join(", ")} y ${partes.at(-1)}` : partes[0] || "Sin cambios";
   });
 }
 
@@ -755,6 +907,123 @@ export async function asignarModulosMapa(slug: string, payload: string): Promise
   });
 }
 
+// ───────────── Cambios a varios potreros a la vez ─────────────
+
+/** Valor de los formularios masivos que significa «dejar como está». */
+const SIN_CAMBIO = "__igual";
+
+type CambiosPotreros = { tipoPasto?: string | null; moduloId?: string | null; diasDescanso?: number; diasOcupacion?: number };
+
+/** Aplica los mismos cambios a varios potreros de la organización. Devuelve el mensaje para el usuario. */
+async function aplicarCambiosPotreros(orgId: string, ids: string[], c: CambiosPotreros) {
+  const set: Partial<typeof schema.potreros.$inferInsert> = {};
+  if (c.tipoPasto !== undefined) set.tipoPasto = c.tipoPasto;
+  if (c.moduloId !== undefined) set.moduloId = await moduloValido(c.moduloId, orgId);
+  if (c.diasDescanso !== undefined) set.diasDescansoObjetivo = c.diasDescanso;
+  if (c.diasOcupacion !== undefined) set.diasOcupacionObjetivo = c.diasOcupacion;
+  if (!Object.keys(set).length) throw new ErrorUsuario("Elige qué cambiar: tipo de pasto, módulo o días.");
+  const r = await db
+    .update(schema.potreros)
+    .set(set)
+    .where(and(eq(schema.potreros.orgId, orgId), inArray(schema.potreros.id, ids)))
+    .returning({ id: schema.potreros.id });
+  const partes = [
+    c.tipoPasto !== undefined && (c.tipoPasto ? `pasto ${c.tipoPasto}` : "pasto sin definir"),
+    c.moduloId !== undefined && "módulo",
+    c.diasDescanso !== undefined && `${c.diasDescanso} d de descanso`,
+    c.diasOcupacion !== undefined && `${c.diasOcupacion} d de ocupación`,
+  ].filter(Boolean);
+  return `${r.length} potrero${r.length === 1 ? "" : "s"} actualizado${r.length === 1 ? "" : "s"}: ${partes.join(", ")}`;
+}
+
+const idsPotreros = () =>
+  z.preprocess((x) => (x == null ? [] : Array.isArray(x) ? x : [x]), z.array(z.uuid()).min(1, "Marca al menos un potrero.").max(5000, "Demasiados potreros a la vez."));
+
+/** Desde el mapa (selección múltiple): JSON { ids, tipoPasto?, moduloId?, diasDescanso?, diasOcupacion? }. */
+export async function editarPotreros(slug: string, payload: string): Promise<Resultado> {
+  return ejecutar(async () => {
+    const { org } = await requireOrg(slug, "administrador");
+    const d = z
+      .object({
+        ids: idsPotreros(),
+        tipoPasto: z.string().trim().max(80, "Máximo 80 caracteres").nullable().optional(),
+        moduloId: z.uuid().nullable().optional(),
+        diasDescanso: v.entero(1, 365).optional(),
+        diasOcupacion: v.entero(1, 60).optional(),
+      })
+      .parse(jsonSeguro(payload, 500_000));
+    const mensaje = await aplicarCambiosPotreros(org.id, d.ids, {
+      tipoPasto: d.tipoPasto === undefined ? undefined : d.tipoPasto || null,
+      moduloId: d.moduloId,
+      diasDescanso: d.diasDescanso,
+      diasOcupacion: d.diasOcupacion,
+    });
+    rev(slug);
+    return mensaje;
+  });
+}
+
+/** Desde la lista de potreros: los marcados reciben el pasto, módulo y días elegidos («__igual» = sin cambio). */
+export async function editarMarcados(slug: string, _p: Resultado, fd: FormData) {
+  return ejecutar(async () => {
+    const { org } = await requireOrg(slug, "administrador");
+    const sinCambio = (x: unknown) => (x === SIN_CAMBIO || x == null ? undefined : x);
+    const d = z
+      .object({
+        potreroIds: idsPotreros(),
+        tipoPasto: z.preprocess(sinCambio, z.string().trim().max(80, "Máximo 80 caracteres").optional()),
+        moduloId: z.preprocess(sinCambio, z.union([z.literal(""), z.uuid({ error: "Módulo inválido" })]).optional()),
+        diasDescanso: z.preprocess((x) => (x === "" ? undefined : x), v.entero(1, 365).optional()),
+        diasOcupacion: z.preprocess((x) => (x === "" ? undefined : x), v.entero(1, 60).optional()),
+      })
+      .parse(datos(fd));
+    const mensaje = await aplicarCambiosPotreros(org.id, d.potreroIds, {
+      tipoPasto: d.tipoPasto === undefined ? undefined : d.tipoPasto || null,
+      moduloId: d.moduloId === undefined ? undefined : d.moduloId || null,
+      diasDescanso: d.diasDescanso,
+      diasOcupacion: d.diasOcupacion,
+    });
+    rev(slug);
+    return mensaje;
+  });
+}
+
+// ───────────── Tipos de pasto propios ─────────────
+
+/** Agrega un tipo de pasto a la lista de la ganadería. JSON { nombre, base }. Devuelve el nombre guardado. */
+export async function guardarTipoPasto(slug: string, payload: string): Promise<Resultado> {
+  return ejecutar(async () => {
+    const { org } = await requireOrg(slug, "administrador");
+    const d = z
+      .object({
+        nombre: v.texto(80),
+        base: z.enum(ESPECIES_BASE.map((p) => p.clave) as [string, ...string[]], { error: "Elige a qué pasto se parece" }),
+      })
+      .parse(jsonSeguro(payload, 2_000));
+    const yaEsta = PASTOS_CR.find((x) => normalizarPasto(x) === normalizarPasto(d.nombre));
+    if (yaEsta) return yaEsta;
+    const [existente] = await db
+      .select({ nombre: schema.tiposPasto.nombre })
+      .from(schema.tiposPasto)
+      .where(and(eq(schema.tiposPasto.orgId, org.id), sql`lower(${schema.tiposPasto.nombre}) = lower(${d.nombre})`));
+    if (existente) return existente.nombre;
+    await db.insert(schema.tiposPasto).values({ orgId: org.id, nombre: d.nombre, base: d.base });
+    rev(slug);
+    return d.nombre;
+  });
+}
+
+export async function eliminarTipoPasto(slug: string, id: string, _p: Resultado) {
+  return ejecutar(async () => {
+    const { org } = await requireOrg(slug, "administrador");
+    idValido(id);
+    const [t] = await db.delete(schema.tiposPasto).where(and(eq(schema.tiposPasto.id, id), eq(schema.tiposPasto.orgId, org.id))).returning({ nombre: schema.tiposPasto.nombre });
+    if (!t) throw new ErrorUsuario("Ese tipo de pasto ya no existe.");
+    rev(slug);
+    return `«${t.nombre}» quitado de la lista. Los potreros que lo tienen lo conservan.`;
+  });
+}
+
 export async function moverLote(slug: string, _p: Resultado, fd: FormData) {
   return ejecutar(async () => {
     const { org } = await requireOrg(slug, "operador");
@@ -919,7 +1188,8 @@ export async function registrarAforo(slug: string, _p: Resultado, fd: FormData) 
     let calculado = false;
     if (kg == null) {
       if (!d.alturaCm) throw new ErrorUsuario("Anota la altura en cm o los kg de MS/ha.");
-      kg = kgDesdeAltura(parametrosPasto(potrero.tipoPasto), d.alturaCm, await calibracionAlturaOrg(org.id));
+      const { propios } = await tiposPastoDeOrg(org.id);
+      kg = kgDesdeAltura(parametrosPasto(potrero.tipoPasto, propios), d.alturaCm, await calibracionAlturaOrg(org.id, propios));
       calculado = true;
     }
     // Idempotente ante reenvíos de la cola sin señal

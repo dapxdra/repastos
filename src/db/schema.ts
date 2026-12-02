@@ -288,6 +288,49 @@ export const lluvias = pgTable(
 );
 
 /**
+ * Clima diario de cada finca descargado de Open-Meteo (análisis y pronóstico): alimenta el aforo automático.
+ * La lluvia del pluviómetro (`lluvias`) manda sobre `lluviaMm` cuando existe.
+ */
+export const climaDiario = pgTable(
+  "clima_diario",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: orgId(),
+    fincaId: uuid("finca_id")
+      .notNull()
+      .references(() => fincas.id, { onDelete: "cascade" }),
+    fecha: date("fecha").notNull(),
+    lluviaMm: numeric("lluvia_mm", { precision: 6, scale: 1 }),
+    tMax: numeric("t_max", { precision: 4, scale: 1 }),
+    tMin: numeric("t_min", { precision: 4, scale: 1 }),
+    /** Evapotranspiración de referencia FAO-56 (mm/día) */
+    etoMm: numeric("eto_mm", { precision: 4, scale: 1 }),
+    /** Altitud de la celda del modelo meteorológico (msnm): corrige la temperatura a la altitud de cada potrero */
+    elevacionRef: integer("elevacion_ref"),
+    /** true = día futuro (pronóstico); se reemplaza al volver a sincronizar */
+    pronostico: boolean("pronostico").notNull().default(false),
+    actualizadoEn: timestamp("actualizado_en", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("clima_org_idx").on(t.orgId), uniqueIndex("clima_finca_fecha_uq").on(t.fincaId, t.fecha)],
+);
+
+/**
+ * Tipos de pasto agregados por la ganadería (además de la lista de referencia).
+ * `base` es la especie de referencia de src/lib/forraje.ts cuyos parámetros de crecimiento usa.
+ */
+export const tiposPasto = pgTable(
+  "tipos_pasto",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: orgId(),
+    nombre: text("nombre").notNull(),
+    base: text("base").notNull().default("natural"),
+    ...creadoEn,
+  },
+  (t) => [uniqueIndex("tipos_pasto_org_nombre_uq").on(t.orgId, t.nombre)],
+);
+
+/**
  * Catálogo de insumos de cada organización.
  * `periodoReingresoDias`: días que el ganado NO puede entrar al potrero tras aplicar (tiempo de espera de pastoreo).
  * `retiroLecheDias` / `retiroCarneDias`: retiro indicado en la etiqueta, si aplica.

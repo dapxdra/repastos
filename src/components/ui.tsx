@@ -1,4 +1,5 @@
 import type { LucideIcon } from "lucide-react";
+import { CircleHelp } from "lucide-react";
 import { ESTADOS, type EstadoPotrero } from "@/lib/dominio";
 
 export function PageHeader({
@@ -28,6 +29,7 @@ export function Card({
   children,
   className = "",
   id,
+  ayuda,
 }: {
   titulo?: string;
   icono?: LucideIcon;
@@ -35,15 +37,20 @@ export function Card({
   children: React.ReactNode;
   className?: string;
   id?: string;
+  /** Explicación que aparece al pasar el mouse por el «?» junto al título */
+  ayuda?: string;
 }) {
   return (
     <section id={id} className={`card card-pad ${className}`}>
       {titulo && (
         <div className="mb-4 flex items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-base font-bold">
-            {Icono && <Icono className="size-[18px] text-primary" aria-hidden />}
-            {titulo}
-          </h2>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h2 className="flex items-center gap-2 text-base font-bold">
+              {Icono && <Icono className="size-[18px] text-primary" aria-hidden />}
+              {titulo}
+            </h2>
+            {ayuda && <Ayuda texto={ayuda} />}
+          </div>
           {/* -my-2: un botón de 40 px no agranda el encabezado; tarjetas vecinas empiezan su contenido a la misma altura */}
           {acciones && <div className="-my-2 flex shrink-0 items-center">{acciones}</div>}
         </div>
@@ -62,7 +69,7 @@ const TONOS = {
 
 export function EstadoBadge({ estado }: { estado: EstadoPotrero }) {
   return (
-    <span className={`chip ${TONOS[estado]}`}>
+    <span className={`chip ${TONOS[estado]}`} data-tip={ESTADOS[estado].descripcion}>
       <span className="size-1.5 rounded-full" style={{ background: ESTADOS[estado].color }} aria-hidden />
       {ESTADOS[estado].label}
     </span>
@@ -75,8 +82,11 @@ export function Stat({
   detalle,
   icono: Icono,
   tono = "primary",
+  ayuda,
 }: {
   etiqueta: string;
+  /** Qué significa la cifra y cómo se calcula (viñeta al pasar el mouse) */
+  ayuda?: string;
   valor: React.ReactNode;
   detalle?: React.ReactNode;
   icono: LucideIcon;
@@ -94,7 +104,7 @@ export function Stat({
         <Icono className="size-5" aria-hidden />
       </span>
       <div className="min-w-0">
-        <p className="text-sm text-muted">{etiqueta}</p>
+        <p className="flex items-center gap-1 text-sm text-muted">{etiqueta}{ayuda && <Ayuda texto={ayuda} />}</p>
         <p className="num font-display text-2xl font-bold leading-tight">{valor}</p>
         {detalle && <p className="mt-0.5 text-xs text-muted">{detalle}</p>}
       </div>
@@ -155,11 +165,23 @@ export function CargandoPagina() {
 
 /** Etiqueta de módulo (hato) con su color. */
 export function ModuloChip({ modulo, className = "" }: { modulo: { nombre: string; color: string } | null; className?: string }) {
-  if (!modulo) return <span className={`chip bg-surface-2 text-muted ${className}`}>Sin módulo</span>;
+  if (!modulo) return <span className={`chip bg-surface-2 text-muted ${className}`} data-tip="El potrero no pertenece a ningún módulo de pastoreo">Sin módulo</span>;
   return (
-    <span className={`chip ${className}`} style={{ background: `${modulo.color}26`, color: "var(--foreground)" }}>
+    <span className={`chip ${className}`} style={{ background: `${modulo.color}26`, color: "var(--foreground)" }} data-tip={`Módulo de pastoreo: ${modulo.nombre}`}>
       <span className="size-2 rounded-sm ring-1 ring-black/15" style={{ background: modulo.color }} aria-hidden />
       {modulo.nombre}
     </span>
+  );
+}
+
+/**
+ * Ícono «?» con una explicación que aparece al pasar el mouse, al enfocarlo con el teclado o al mantenerlo
+ * presionado en el celular (ver components/ayudas.tsx).
+ */
+export function Ayuda({ texto, className = "" }: { texto: string; className?: string }) {
+  return (
+    <button type="button" className={`ayuda-icono ${className}`} data-tip={texto} aria-label="Más información">
+      <CircleHelp className="size-3.5" aria-hidden />
+    </button>
   );
 }

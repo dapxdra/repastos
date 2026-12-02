@@ -135,7 +135,7 @@ export default async function Produccion({ params }: PageProps<"/app/[slug]/prod
 
       <div className="mt-6 grid gap-4 lg:grid-cols-[1fr_360px]">
         <div className="space-y-4">
-          <Card titulo="Rendimiento por potrero" icono={Sprout}>
+          <Card titulo="Rendimiento por potrero" ayuda="Leche o carne producida por área en cada potrero" icono={Sprout}>
             {filas.every((f) => f.kg === 0) ? (
               <Vacio icono={Sprout} titulo="Sin pastoreos" texto="Los rendimientos aparecen cuando hay movimientos de lotes registrados." />
             ) : (
@@ -167,7 +167,7 @@ export default async function Produccion({ params }: PageProps<"/app/[slug]/prod
           </Card>
 
           {leche && (
-            <Card titulo="Leche registrada" icono={Milk}>
+            <Card titulo="Leche registrada" ayuda="Leche entregada por período, con litros por vaca y por área" icono={Milk}>
               {registrosLeche.length === 0 ? (
                 <p className="text-sm text-muted">Sin registros. Anota la entrega quincenal a la cooperativa o el total diario.</p>
               ) : (
@@ -199,7 +199,7 @@ export default async function Produccion({ params }: PageProps<"/app/[slug]/prod
             </Card>
           )}
 
-          <Card titulo="Ganancia de peso por lote" icono={Beef}>
+          <Card titulo="Ganancia de peso por lote" ayuda="Ganancia diaria de peso entre pesajes de cada lote" icono={Beef}>
             {porLote.length === 0 ? (
               <p className="text-sm text-muted">Sin pesajes. Pesar cada 30–60 días muestra si el pasto alcanza.</p>
             ) : (
@@ -232,7 +232,7 @@ export default async function Produccion({ params }: PageProps<"/app/[slug]/prod
 
         <div className="space-y-4">
           {esOperador && leche && (
-            <Card titulo="Registrar leche" icono={Plus}>
+            <Card titulo="Registrar leche" ayuda="Litros de un día o de la liquidación de la cooperativa" icono={Plus}>
               <ActionForm action={registrarLeche.bind(null, slug)} className="space-y-3">
                 <Field label="Lote" name="loteId">
                   <select className="input" defaultValue="">
@@ -255,7 +255,7 @@ export default async function Produccion({ params }: PageProps<"/app/[slug]/prod
           )}
 
           {esOperador && lotes.length > 0 && (
-            <Card titulo="Registrar pesaje" icono={Scale}>
+            <Card titulo="Registrar pesaje" ayuda="Peso promedio de los animales pesados de un lote" icono={Scale}>
               <ActionForm action={registrarPesaje.bind(null, slug)} className="space-y-3">
                 <Field label="Lote" name="loteId">
                   <select className="input">{lotes.map((l) => <option key={l.id} value={l.id}>{l.nombre} ({l.cabezas} cab.)</option>)}</select>

@@ -65,7 +65,7 @@ export default async function Insumos({ params }: PageProps<"/app/[slug]/insumos
           </Tabla>
         </Card>
         {esAdmin && (
-          <Card titulo="Agregar producto" icono={Plus} className="h-fit">
+          <Card titulo="Agregar producto" ayuda="Producto para el catálogo: composición, precio y tiempos de espera de la etiqueta" icono={Plus} className="h-fit">
             <FormProducto action={guardarProducto.bind(null, slug, null)} />
           </Card>
         )}

@@ -74,7 +74,7 @@ export default function Privacidad() {
               <li>Neon (base de datos, autenticación y almacenamiento de archivos).</li>
               <li>Cloudflare (alojamiento de la aplicación y protección de la red).</li>
               <li>Esri / ArcGIS (imágenes satelitales del mapa): tu navegador descarga las teselas directamente, por lo que el proveedor recibe tu IP y la zona del mapa que ves.</li>
-              <li>Open-Meteo (altitud): solo si usas «Calcular altitud», enviamos las coordenadas del centro de cada potrero, sin nombres ni datos de la cuenta.</li>
+              <li>Open-Meteo (clima y altitud): para el aforo automático enviamos las coordenadas del centro de cada finca y recibimos la lluvia, la temperatura y el pronóstico; para la altitud, unos puntos dentro de cada potrero al dibujarlo o editarlo. No se envían nombres ni datos de la cuenta.</li>
               <li>La pasarela de pago que procese las membresías.</li>
             </ul>
           </li>

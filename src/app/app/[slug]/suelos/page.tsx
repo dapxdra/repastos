@@ -167,7 +167,7 @@ export default async function Suelos({ params }: PageProps<"/app/[slug]/suelos">
         </div>
 
         {esOperador && fincas.length > 0 && (
-          <Card titulo="Registrar análisis" icono={Plus} className="h-fit">
+          <Card titulo="Registrar análisis" ayuda="Resultados del laboratorio para recomendar encalado y abonado" icono={Plus} className="h-fit">
             <ActionForm action={registrarAnalisis.bind(null, slug)} className="space-y-3">
               <Field label="Nombre de la muestra" name="nombre" required>
                 <input className="input" placeholder="Ej. Módulo ordeño A" />

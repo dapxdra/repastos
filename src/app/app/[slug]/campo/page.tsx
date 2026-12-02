@@ -5,7 +5,8 @@ import { puede, requireOrg } from "@/lib/tenant";
 import { METODOS_AFORO, fechaCortaCR, formatNum, hoyCR, sumarDias } from "@/lib/dominio";
 import { Card, PageHeader, Tabla } from "@/components/ui";
 import { ActionForm, Field, Submit } from "@/components/forms";
-import { calibracionAlturaOrg } from "@/lib/consultas";
+import { calibracionAlturaOrg, tiposPastoDeOrg } from "@/lib/consultas";
+import { climaGuardado } from "@/lib/clima";
 import { kgDesdeAltura, parametrosPasto } from "@/lib/forraje";
 import { registrarAforo, registrarLluvia } from "../actions";
 
@@ -18,7 +19,8 @@ export default async function Campo({ params }: PageProps<"/app/[slug]/campo">) 
   const hoy = hoyCR();
   const desde = sumarDias(hoy, -29);
 
-  const [potreros, fincas, aforos, lluvias, factor] = await Promise.all([
+  const { propios } = await tiposPastoDeOrg(org.id);
+  const [potreros, fincas, aforos, lluvias, factor, web] = await Promise.all([
     db
       .select({ id: schema.potreros.id, nombre: schema.potreros.nombre, tipoPasto: schema.potreros.tipoPasto })
       .from(schema.potreros)
@@ -37,37 +39,43 @@ export default async function Campo({ params }: PageProps<"/app/[slug]/campo">) 
       .from(schema.lluvias)
       .where(and(eq(schema.lluvias.orgId, org.id), gte(schema.lluvias.fecha, desde)))
       .groupBy(schema.lluvias.fecha),
-    calibracionAlturaOrg(org.id),
+    calibracionAlturaOrg(org.id, propios),
+    climaGuardado(org.id, desde),
   ]);
 
   // Alturas de referencia de los pastos que hay en la finca
-  const especies = [...new Map(potreros.map((p) => parametrosPasto(p.tipoPasto)).map((pp) => [pp.clave, pp])).values()];
+  const especies = [...new Map(potreros.map((p) => parametrosPasto(p.tipoPasto, propios)).map((pp) => [pp.clave, pp])).values()];
   const porDia = new Map(lluvias.map((l) => [l.fecha, l.mm]));
+  // Lluvia descargada de internet (promedio de las fincas) para los días sin dato del pluviómetro
+  const webPorDia = new Map<string, number>();
+  for (const c of web.values()) for (const [f, d] of c.dias) if (f <= hoy && d.lluvia != null) webPorDia.set(f, (webPorDia.get(f) ?? 0) + d.lluvia / web.size);
   const dias = Array.from({ length: 30 }, (_, i) => sumarDias(desde, i));
-  const max = Math.max(10, ...lluvias.map((l) => l.mm));
-  const total = lluvias.reduce((s, l) => s + l.mm, 0);
+  const mmDe = (d: string) => porDia.get(d) ?? webPorDia.get(d) ?? 0;
+  const max = Math.max(10, ...dias.map(mmDe));
+  const total = dias.reduce((s, d) => s + mmDe(d), 0);
 
   return (
     <>
-      <PageHeader titulo="Aforos y lluvia" descripcion="Mide el forraje disponible antes de cada pastoreo y lleva el registro del pluviómetro." />
+      <PageHeader titulo="Aforos y lluvia" descripcion="El aforo es automático cada día con el clima descargado de internet; los aforos medidos y el pluviómetro lo afinan. Mide antes de pastorear cuando puedas." />
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card titulo="Lluvia, últimos 30 días" icono={CloudRain} acciones={<span className="num text-sm font-semibold">{formatNum(total, 0)} mm</span>}>
+        <Card titulo="Lluvia, últimos 30 días" ayuda="Pluviómetro de la finca; los días sin dato muestran la lluvia descargada de internet" icono={CloudRain} acciones={<span className="num text-sm font-semibold">{formatNum(total, 0)} mm</span>}>
           <figure>
             <div className="flex h-36 items-end gap-[3px]" role="img" aria-label={`Lluvia diaria de los últimos 30 días, total ${formatNum(total, 0)} mm`}>
               {dias.map((d) => {
-                const mm = porDia.get(d) ?? 0;
+                const mm = mmDe(d);
+                const descargada = !porDia.has(d) && webPorDia.has(d);
                 return (
                   <div key={d} className="group relative flex h-full flex-1 items-end">
-                    <div className="w-full rounded-t-[3px] bg-sky/80" style={{ height: `${Math.max(mm > 0 ? 3 : 0, (mm / max) * 100)}%` }} />
+                    <div className={`w-full rounded-t-[3px] ${descargada ? "bg-sky/35" : "bg-sky/80"}`} style={{ height: `${Math.max(mm > 0 ? 3 : 0, (mm / max) * 100)}%` }} />
                     <span className="pointer-events-none absolute -top-7 left-1/2 hidden -translate-x-1/2 rounded bg-foreground px-1.5 py-0.5 text-[11px] whitespace-nowrap text-background group-hover:block">
-                      {fechaCortaCR(d)}: {formatNum(mm)} mm
+                      {fechaCortaCR(d)}: {formatNum(mm)} mm{descargada ? " (descargada)" : ""}
                     </span>
                   </div>
                 );
               })}
             </div>
-            <figcaption className="mt-1 flex justify-between text-xs text-muted"><span>{fechaCortaCR(desde)}</span><span>Hoy</span></figcaption>
+            <figcaption className="mt-1 flex justify-between text-xs text-muted"><span>{fechaCortaCR(desde)}</span>{webPorDia.size > 0 && <span className="flex items-center gap-3"><span className="flex items-center gap-1"><span className="size-2 rounded-sm bg-sky/80" aria-hidden />Pluviómetro</span><span className="flex items-center gap-1"><span className="size-2 rounded-sm bg-sky/35" aria-hidden />Descargada</span></span>}<span>Hoy</span></figcaption>
           </figure>
           {esOperador && fincas.length > 0 && (
             <ActionForm action={registrarLluvia.bind(null, slug)} className="mt-4 grid grid-campos gap-3 border-t border-border pt-4">
@@ -89,13 +97,13 @@ export default async function Campo({ params }: PageProps<"/app/[slug]/campo">) 
           )}
         </Card>
 
-        <Card titulo="Registrar aforo" icono={Ruler}>
+        <Card titulo="Registrar aforo" ayuda="Mide el forraje: con la regla basta la altura; los kg se calculan con la ecuación del pasto" icono={Ruler}>
           {esOperador && potreros.length > 0 ? (
             <ActionForm action={registrarAforo.bind(null, slug)} className="grid grid-campos gap-3">
               <Field label="Potrero" name="potreroId" className="col-span-full">
                 <select className="input">
                   {potreros.map((x) => {
-                    const pp = parametrosPasto(x.tipoPasto);
+                    const pp = parametrosPasto(x.tipoPasto, propios);
                     return <option key={x.id} value={x.id}>{x.nombre} — {pp.label}: entrar {pp.alturaEntrada} cm, salir {pp.alturaSalida} cm</option>;
                   })}
                 </select>
@@ -124,7 +132,7 @@ export default async function Campo({ params }: PageProps<"/app/[slug]/campo">) 
       </div>
 
       {especies.length > 0 && (
-        <Card titulo="Alturas de referencia" icono={Ruler} className="mt-4">
+        <Card titulo="Alturas de referencia" ayuda="Altura de entrada y de salida recomendada para cada pasto de tu finca (regla apoyada en el suelo)" icono={Ruler} className="mt-4">
           <Tabla>
             <thead><tr><th>Pasto</th><th className="text-right">Entrar con</th><th className="text-right">Sacar con</th><th className="text-right">Hojas al entrar</th><th className="text-right">≈ kg MS/ha al entrar</th></tr></thead>
             <tbody>
@@ -147,7 +155,7 @@ export default async function Campo({ params }: PageProps<"/app/[slug]/campo">) 
         </Card>
       )}
 
-      <Card titulo="Aforos recientes" icono={Ruler} className="mt-4">
+      <Card titulo="Aforos recientes" ayuda="Últimos aforos medidos en la finca, con su método" icono={Ruler} className="mt-4">
         {aforos.length === 0 ? (
           <p className="text-sm text-muted">Sin aforos registrados.</p>
         ) : (
